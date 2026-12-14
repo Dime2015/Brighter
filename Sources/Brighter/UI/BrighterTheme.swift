@@ -151,15 +151,15 @@ struct PlumpSunIcon: View {
         Canvas { ctx, canvasSize in
             let unit = min(canvasSize.width, canvasSize.height)
             let midX = canvasSize.width / 2
-            let baseY = canvasSize.height * 0.78
-            let spanHalf = unit * 0.44
-            // Symmetrical 1/3 circular dome rising cleanly from baseY
-            let domeHeight = unit * 0.34
-            let r = (spanHalf * spanHalf + domeHeight * domeHeight) / (2.0 * domeHeight)
-            let centerY = baseY + (r - domeHeight)
+            let baseY = canvasSize.height * 0.80
+            let spanHalf = unit * 0.42
+            // Generous symmetrical 1/2 rising sun hemisphere
+            let domeHeight = spanHalf
+            let r = spanHalf
+            let centerY = baseY
             let sunCenter = CGPoint(x: midX, y: centerY)
-            let startAngle = Angle(radians: Double(atan2(baseY - centerY, -spanHalf)))
-            let endAngle = Angle(radians: Double(atan2(baseY - centerY, spanHalf)))
+            let startAngle = Angle(radians: .pi)
+            let endAngle = Angle(radians: 0)
 
             let primaryColor: Color = monochromeColor ?? (zone == .off ? BrighterTheme.inkSecondary(scheme) : BrighterTheme.accent(scheme))
 
@@ -246,16 +246,16 @@ enum MenuBarSunIconRenderer {
 
             // Note: NSImage(flipped: false) has origin (0,0) at bottom-left, Y increases upward.
             let midX = rect.midX
-            let baseY: CGFloat = 5.4
-            let spanHalf: CGFloat = 6.7      // Clean breathing room so outer corona never clips 18x18 edges
-            let domeHeight: CGFloat = 5.0    // Graceful, poised 1/3 symmetrical rising solar arc
-            let r = (spanHalf * spanHalf + domeHeight * domeHeight) / (2.0 * domeHeight)
-            let centerY = baseY - (r - domeHeight)
+            let baseY: CGFloat = 4.4
+            let spanHalf: CGFloat = 6.4      // Generous, grounded 1/2 rising sun hemisphere (12.8pt wide)
+            let domeHeight: CGFloat = 6.4    // Full 1/2 solar dome for crisp visual weight in menu bar
+            let r: CGFloat = spanHalf
+            let centerY = baseY
             let sunCenter = CGPoint(x: midX, y: centerY)
 
-            // Angles in standard Y-up coordinates: right intersection -> top -> left intersection
-            let rightAngle = atan2(baseY - centerY, spanHalf)
-            let leftAngle = atan2(baseY - centerY, -spanHalf)
+            // Angles in standard Y-up coordinates: right (0) -> top (pi/2) -> left (pi)
+            let rightAngle: CGFloat = 0.0
+            let leftAngle: CGFloat = .pi
 
             let horizonClip = CGRect(x: 0, y: baseY, width: rect.width, height: rect.height - baseY)
 
@@ -266,8 +266,8 @@ enum MenuBarSunIconRenderer {
             let crestPath = CGMutablePath()
             crestPath.addArc(center: sunCenter, radius: r, startAngle: rightAngle, endAngle: leftAngle, clockwise: false)
 
-            let coronaR = r + 2.25
-            let coronaTrim: CGFloat = 0.22
+            let coronaR = r + 2.15
+            let coronaTrim: CGFloat = 0.24
             let coronaPath = CGMutablePath()
             coronaPath.addArc(
                 center: sunCenter,
