@@ -1,0 +1,18 @@
+# SwiftPM & Xcode build outputs
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# macOS system files
+.DS_Store
+._*
+*.swp
+
+# Intermediate icon drafts
+Assets/AppIcon.iconset/
+Assets/*-raw.jpg
+Assets/CompiledAssets/partial.plist
+Assets/CompiledAssets/AppIcon.icns
