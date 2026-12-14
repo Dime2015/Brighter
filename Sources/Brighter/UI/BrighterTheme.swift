@@ -139,8 +139,8 @@ struct HermesToggleStyle: ToggleStyle {
     }
 }
 
-/// Sculptural full-bleed 1/3 solar limb emblem echoing Brighter's hyper-realistic App Icon.
-/// Used across Popover, Settings, and Liquid Glass HUD.
+/// Frameless, perfectly symmetrical 1/3 rising sun arc emblem echoing Brighter's App Icon.
+/// Used across Popover, Settings, and Liquid Glass HUD (zero box or border frame).
 struct PlumpSunIcon: View {
     var zone: BrightnessZone
     var size: CGFloat = 16
@@ -150,96 +150,92 @@ struct PlumpSunIcon: View {
     var body: some View {
         Canvas { ctx, canvasSize in
             let unit = min(canvasSize.width, canvasSize.height)
-            let frameRect = CGRect(
-                x: (canvasSize.width - unit) / 2 + unit * 0.06,
-                y: (canvasSize.height - unit) / 2 + unit * 0.06,
-                width: unit * 0.88,
-                height: unit * 0.88
-            )
-            let cornerR = frameRect.width * 0.27
-            let aperture = Path(roundedRect: frameRect, cornerRadius: cornerR)
+            let midX = canvasSize.width / 2
+            let baseY = canvasSize.height * 0.78
+            let spanHalf = unit * 0.44
+            // Symmetrical 1/3 circular dome rising cleanly from baseY
+            let domeHeight = unit * 0.34
+            let r = (spanHalf * spanHalf + domeHeight * domeHeight) / (2.0 * domeHeight)
+            let centerY = baseY + (r - domeHeight)
+            let sunCenter = CGPoint(x: midX, y: centerY)
+            let startAngle = Angle(radians: Double(atan2(baseY - centerY, -spanHalf)))
+            let endAngle = Angle(radians: Double(atan2(baseY - centerY, spanHalf)))
 
             let primaryColor: Color = monochromeColor ?? (zone == .off ? BrighterTheme.inkSecondary(scheme) : BrighterTheme.accent(scheme))
 
-            // Draw inside clipped rounded-square aperture
-            ctx.drawLayer { layer in
-                layer.clip(to: aperture)
+            var dome = Path()
+            dome.addArc(center: sunCenter, radius: r, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+            dome.closeSubpath()
 
-                // Asymmetric 1/3 rising solar circle bleeding off the lower-left / bottom edges
-                let sunRadius = frameRect.width * 0.82
-                let sunCenter = CGPoint(
-                    x: frameRect.minX + frameRect.width * 0.28,
-                    y: frameRect.maxY + sunRadius * 0.50
+            if zone == .off {
+                // Quiet frameless eclipsed horizon arc + crisp thin base
+                var arcOnly = Path()
+                arcOnly.addArc(center: sunCenter, radius: r, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+                ctx.stroke(
+                    arcOnly,
+                    with: .color(primaryColor.opacity(0.68)),
+                    style: StrokeStyle(lineWidth: max(1.15, unit * 0.085), lineCap: .round)
                 )
-                let sunRect = CGRect(
-                    x: sunCenter.x - sunRadius,
-                    y: sunCenter.y - sunRadius,
-                    width: sunRadius * 2,
-                    height: sunRadius * 2
+                var baseLine = Path()
+                baseLine.move(to: CGPoint(x: midX - spanHalf, y: baseY))
+                baseLine.addLine(to: CGPoint(x: midX + spanHalf, y: baseY))
+                ctx.stroke(
+                    baseLine,
+                    with: .color(primaryColor.opacity(0.45)),
+                    style: StrokeStyle(lineWidth: max(0.9, unit * 0.06), lineCap: .round)
                 )
-                let sunPath = Path(ellipseIn: sunRect)
+            } else {
+                // Delicate symmetrical atmospheric corona arc hovering cleanly above the dome
+                let coronaR = r + unit * 0.145
+                let coronaInset = 0.08
+                var corona = Path()
+                corona.addArc(
+                    center: sunCenter,
+                    radius: coronaR,
+                    startAngle: Angle(radians: startAngle.radians + coronaInset),
+                    endAngle: Angle(radians: endAngle.radians - coronaInset),
+                    clockwise: false
+                )
+                ctx.stroke(
+                    corona,
+                    with: .color(primaryColor.opacity(zone.isXDR ? 0.50 : 0.34)),
+                    style: StrokeStyle(lineWidth: max(0.85, unit * 0.06), lineCap: .round)
+                )
 
-                if zone == .off {
-                    // Hollow eclipsed horizon arc
-                    layer.stroke(
-                        sunPath,
-                        with: .color(primaryColor.opacity(0.65)),
-                        style: StrokeStyle(lineWidth: max(1.0, unit * 0.08))
+                // Sculpted 1/3 dome fill with subtle radial limb-brightening depth
+                ctx.fill(
+                    dome,
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: primaryColor.opacity(0.72), location: 0.45),
+                            .init(color: primaryColor.opacity(0.95), location: 0.90),
+                            .init(color: primaryColor, location: 1.0)
+                        ]),
+                        center: sunCenter,
+                        startRadius: 0,
+                        endRadius: r
                     )
-                } else {
-                    // Delicate concentric atmospheric corona arc above the solar limb
-                    let coronaR = sunRadius + frameRect.width * 0.14
-                    let coronaRect = CGRect(
-                        x: sunCenter.x - coronaR,
-                        y: sunCenter.y - coronaR,
-                        width: coronaR * 2,
-                        height: coronaR * 2
-                    )
-                    layer.stroke(
-                        Path(ellipseIn: coronaRect),
-                        with: .color(primaryColor.opacity(0.32)),
-                        style: StrokeStyle(lineWidth: max(0.75, unit * 0.055))
-                    )
+                )
 
-                    // Sculptural limb-gradient solar body (brighter glowing crest, deeper textured body)
-                    layer.fill(
-                        sunPath,
-                        with: .radialGradient(
-                            Gradient(stops: [
-                                .init(color: primaryColor.opacity(0.74), location: 0.45),
-                                .init(color: primaryColor.opacity(0.95), location: 0.92),
-                                .init(color: primaryColor, location: 1.0)
-                            ]),
-                            center: sunCenter,
-                            startRadius: 0,
-                            endRadius: sunRadius
-                        )
-                    )
-
-                    // Razor-crisp bright limb crest rim
-                    layer.stroke(
-                        sunPath,
-                        with: .color(primaryColor),
-                        style: StrokeStyle(lineWidth: max(0.8, unit * 0.06))
-                    )
-                }
+                // Crisp luminous upper crest stroke
+                var crest = Path()
+                crest.addArc(center: sunCenter, radius: r, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+                ctx.stroke(
+                    crest,
+                    with: .color(primaryColor),
+                    style: StrokeStyle(lineWidth: max(0.75, unit * 0.055), lineCap: .round)
+                )
             }
-
-            // Crisp architectural aperture border
-            ctx.stroke(
-                aperture,
-                with: .color(primaryColor.opacity(zone == .off ? 0.55 : 0.85)),
-                style: StrokeStyle(lineWidth: max(1.0, unit * 0.075))
-            )
         }
         .frame(width: size, height: size)
     }
 }
 
-/// Renders a miniature full-bleed 1/3 rising solar limb icon for the macOS menu bar (`18x18 pt` @2x Retina).
-/// - OFF: quiet hollow hairline aperture + eclipsed horizon arc (adaptive monochrome template)
-/// - SDR: sculpted adaptive monochrome template with radial limb shading & delicate concentric corona arc
-/// - XDR: living miniature of the App Icon — smoked obsidian sky + luminous matte terracotta clay 1/3 solar limb
+/// Renders a frameless, perfectly symmetrical 1/3 rising sun arc for the macOS menu bar (`18x18 pt` @2x Retina).
+/// Zero box or square border — just a pure sculpted solar horizon with delicate concentric corona glow:
+/// - OFF: quiet hollow symmetrical horizon arc (adaptive monochrome template)
+/// - SDR: pure frameless symmetrical 1/3 dome with radial limb shading & delicate corona arc (adaptive template)
+/// - XDR: matte kiln terracotta clay 1/3 dome with luminous clay-sand crest & soft dusty-clay corona arc
 enum MenuBarSunIconRenderer {
     static func render(for zone: BrightnessZone) -> NSImage {
         let size = NSSize(width: 18, height: 18)
@@ -248,160 +244,131 @@ enum MenuBarSunIconRenderer {
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
 
-            let box = rect.insetBy(dx: 1.5, dy: 1.5) // 15x15 pt crisp optical square
-            let cornerR: CGFloat = 4.0
-            let aperturePath = CGPath(roundedRect: box, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
+            // Note: NSImage(flipped: false) has origin (0,0) at bottom-left, Y increases upward.
+            let midX = rect.midX
+            let baseY: CGFloat = 5.4
+            let spanHalf: CGFloat = 6.7      // Clean breathing room so outer corona never clips 18x18 edges
+            let domeHeight: CGFloat = 5.0    // Graceful, poised 1/3 symmetrical rising solar arc
+            let r = (spanHalf * spanHalf + domeHeight * domeHeight) / (2.0 * domeHeight)
+            let centerY = baseY - (r - domeHeight)
+            let sunCenter = CGPoint(x: midX, y: centerY)
 
-            // Asymmetric 1/3 solar limb geometry (Note: NSImage flipped:false has origin at bottom-left!)
-            let sunRadius: CGFloat = 12.2
-            let sunCenter = CGPoint(
-                x: box.minX + box.width * 0.28,
-                y: box.minY - sunRadius * 0.48
-            )
-            let sunRect = CGRect(
-                x: sunCenter.x - sunRadius,
-                y: sunCenter.y - sunRadius,
-                width: sunRadius * 2,
-                height: sunRadius * 2
+            // Angles in standard Y-up coordinates: right intersection -> top -> left intersection
+            let rightAngle = atan2(baseY - centerY, spanHalf)
+            let leftAngle = atan2(baseY - centerY, -spanHalf)
+
+            let horizonClip = CGRect(x: 0, y: baseY, width: rect.width, height: rect.height - baseY)
+
+            let domePath = CGMutablePath()
+            domePath.addArc(center: sunCenter, radius: r, startAngle: rightAngle, endAngle: leftAngle, clockwise: false)
+            domePath.closeSubpath()
+
+            let crestPath = CGMutablePath()
+            crestPath.addArc(center: sunCenter, radius: r, startAngle: rightAngle, endAngle: leftAngle, clockwise: false)
+
+            let coronaR = r + 2.25
+            let coronaTrim: CGFloat = 0.22
+            let coronaPath = CGMutablePath()
+            coronaPath.addArc(
+                center: sunCenter,
+                radius: coronaR,
+                startAngle: rightAngle + coronaTrim,
+                endAngle: leftAngle - coronaTrim,
+                clockwise: false
             )
 
             let colorSpace = CGColorSpaceCreateDeviceRGB()
 
             if zone.isXDR {
-                // Full-color Matte Terracotta Clay miniature echoing the hyper-realistic App Icon!
+                // Soft warm dusty-clay atmospheric halo clipped cleanly above horizon
                 ctx.saveGState()
-                ctx.addPath(aperturePath)
-                ctx.clip()
-
-                // Deep velvety smoked obsidian backdrop
-                ctx.setFillColor(CGColor(red: 0.095, green: 0.080, blue: 0.072, alpha: 0.94))
-                ctx.fill(box)
-
-                // Soft warm dusty-clay atmospheric corona glow bleeding into space
+                ctx.clip(to: horizonClip)
                 let glowColors = [
-                    CGColor(red: 0.84, green: 0.61, blue: 0.49, alpha: 0.42),
-                    CGColor(red: 0.68, green: 0.41, blue: 0.30, alpha: 0.14),
-                    CGColor(red: 0.10, green: 0.08, blue: 0.07, alpha: 0.0)
+                    CGColor(red: 0.86, green: 0.65, blue: 0.54, alpha: 0.34),
+                    CGColor(red: 0.72, green: 0.45, blue: 0.34, alpha: 0.08),
+                    CGColor(red: 0.72, green: 0.45, blue: 0.34, alpha: 0.0)
                 ] as CFArray
-                if let glowGrad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.45, 1.0]) {
-                    ctx.drawRadialGradient(
-                        glowGrad,
-                        startCenter: sunCenter,
-                        startRadius: sunRadius,
-                        endCenter: sunCenter,
-                        endRadius: sunRadius + 4.8,
-                        options: []
-                    )
+                if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.5, 1.0]) {
+                    ctx.drawRadialGradient(glow, startCenter: sunCenter, startRadius: r, endCenter: sunCenter, endRadius: r + 3.6, options: [])
                 }
 
-                // 1/3 Kiln Terracotta Clay solar body with radial limb-brightening depth
-                ctx.saveGState()
-                ctx.addEllipse(in: sunRect)
-                ctx.clip()
-
-                let sunColors = [
-                    CGColor(red: 0.50, green: 0.27, blue: 0.18, alpha: 1.0), // Deep burnt clay core
-                    CGColor(red: 0.69, green: 0.42, blue: 0.30, alpha: 1.0), // Mid matte terracotta
-                    CGColor(red: 0.87, green: 0.67, blue: 0.56, alpha: 1.0)  // Luminous solar crest
-                ] as CFArray
-                if let sunGrad = CGGradient(colorsSpace: colorSpace, colors: sunColors, locations: [0.35, 0.82, 1.0]) {
-                    ctx.drawRadialGradient(
-                        sunGrad,
-                        startCenter: sunCenter,
-                        startRadius: 0,
-                        endCenter: sunCenter,
-                        endRadius: sunRadius,
-                        options: [.drawsBeforeStartLocation]
-                    )
-                }
-
-                // Subtle internal micro-texture contour arc for tactile realism
-                let innerTexR = sunRadius - 2.1
-                let innerTexRect = CGRect(x: sunCenter.x - innerTexR, y: sunCenter.y - innerTexR, width: innerTexR * 2, height: innerTexR * 2)
-                ctx.setStrokeColor(CGColor(red: 0.38, green: 0.19, blue: 0.12, alpha: 0.28))
-                ctx.setLineWidth(0.7)
-                ctx.strokeEllipse(in: innerTexRect)
-                ctx.restoreGState()
-
-                // Razor-fine luminous crest line along the solar limb
-                ctx.setStrokeColor(CGColor(red: 0.94, green: 0.78, blue: 0.69, alpha: 0.85))
-                ctx.setLineWidth(0.85)
-                ctx.strokeEllipse(in: sunRect)
-                ctx.restoreGState()
-
-                // Subtle anodized warm clay-obsidian frame border
-                ctx.setStrokeColor(CGColor(red: 0.84, green: 0.63, blue: 0.52, alpha: 0.52))
-                ctx.setLineWidth(0.95)
-                ctx.addPath(aperturePath)
+                // Delicate floating concentric warm clay-sand corona arc
+                ctx.setStrokeColor(CGColor(red: 0.87, green: 0.67, blue: 0.57, alpha: 0.68))
+                ctx.setLineWidth(0.9)
+                ctx.setLineCap(.round)
+                ctx.addPath(coronaPath)
                 ctx.strokePath()
+
+                // Frameless symmetrical 1/3 matte terracotta clay solar dome
+                ctx.saveGState()
+                ctx.addPath(domePath)
+                ctx.clip()
+                let sunColors = [
+                    CGColor(red: 0.50, green: 0.27, blue: 0.18, alpha: 1.0), // Deep burnt sienna base
+                    CGColor(red: 0.70, green: 0.43, blue: 0.31, alpha: 1.0), // Matte terracotta clay
+                    CGColor(red: 0.89, green: 0.70, blue: 0.60, alpha: 1.0)  // Luminous solar crest
+                ] as CFArray
+                if let sunGrad = CGGradient(colorsSpace: colorSpace, colors: sunColors, locations: [0.30, 0.78, 1.0]) {
+                    ctx.drawRadialGradient(sunGrad, startCenter: sunCenter, startRadius: 0, endCenter: sunCenter, endRadius: r, options: [.drawsBeforeStartLocation])
+                }
+                ctx.restoreGState()
+
+                // Razor-crisp luminous crest edge (clipped above horizon for dead-flat base)
+                ctx.setStrokeColor(CGColor(red: 0.94, green: 0.79, blue: 0.71, alpha: 0.92))
+                ctx.setLineWidth(0.85)
+                ctx.setLineCap(.butt)
+                ctx.addPath(crestPath)
+                ctx.strokePath()
+                ctx.restoreGState()
                 return true
             }
 
-            // Monochrome adaptive template (OFF & SDR)
+            // Adaptive monochrome template (OFF & SDR)
             let ink = NSColor.labelColor
             ctx.saveGState()
-            ctx.addPath(aperturePath)
-            ctx.clip()
-
+            ctx.clip(to: horizonClip)
             if zone == .off {
-                // Hollow hairline horizon arc (sun set / blackout)
-                ctx.setStrokeColor(ink.withAlphaComponent(0.55).cgColor)
-                ctx.setLineWidth(1.05)
-                ctx.strokeEllipse(in: sunRect)
+                ctx.setStrokeColor(ink.withAlphaComponent(0.60).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.setLineCap(.butt)
+                ctx.addPath(crestPath)
+                ctx.strokePath()
+
+                ctx.setStrokeColor(ink.withAlphaComponent(0.42).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.move(to: CGPoint(x: midX - spanHalf, y: baseY + 0.5))
+                ctx.addLine(to: CGPoint(x: midX + spanHalf, y: baseY + 0.5))
+                ctx.strokePath()
             } else {
-                // Delicate concentric atmospheric corona arc floating above the solar limb
-                let coronaR = sunRadius + 2.0
-                let coronaRect = CGRect(
-                    x: sunCenter.x - coronaR,
-                    y: sunCenter.y - coronaR,
-                    width: coronaR * 2,
-                    height: coronaR * 2
-                )
-                ctx.setStrokeColor(ink.withAlphaComponent(0.30).cgColor)
-                ctx.setLineWidth(0.75)
-                ctx.strokeEllipse(in: coronaRect)
+                // Delicate floating symmetrical concentric atmospheric corona arc
+                ctx.setStrokeColor(ink.withAlphaComponent(0.40).cgColor)
+                ctx.setLineWidth(0.9)
+                ctx.setLineCap(.round)
+                ctx.addPath(coronaPath)
+                ctx.strokePath()
 
-                // Sculpted 1/3 solar limb with subtle radial limb-brightening depth
+                // Pure frameless 1/3 rising sun dome with subtle radial limb-brightening depth
                 ctx.saveGState()
-                ctx.addEllipse(in: sunRect)
+                ctx.addPath(domePath)
                 ctx.clip()
-
                 let monoColors = [
-                    ink.withAlphaComponent(0.62).cgColor,
-                    ink.withAlphaComponent(0.86).cgColor,
+                    ink.withAlphaComponent(0.64).cgColor,
+                    ink.withAlphaComponent(0.88).cgColor,
                     ink.withAlphaComponent(1.00).cgColor
                 ] as CFArray
-                if let monoGrad = CGGradient(colorsSpace: colorSpace, colors: monoColors, locations: [0.35, 0.82, 1.0]) {
-                    ctx.drawRadialGradient(
-                        monoGrad,
-                        startCenter: sunCenter,
-                        startRadius: 0,
-                        endCenter: sunCenter,
-                        endRadius: sunRadius,
-                        options: [.drawsBeforeStartLocation]
-                    )
+                if let grad = CGGradient(colorsSpace: colorSpace, colors: monoColors, locations: [0.30, 0.78, 1.0]) {
+                    ctx.drawRadialGradient(grad, startCenter: sunCenter, startRadius: 0, endCenter: sunCenter, endRadius: r, options: [.drawsBeforeStartLocation])
                 }
-
-                // Subtle internal concentric solar grain contour for fine visual texture on Retina
-                let innerR = sunRadius - 2.2
-                let innerRect = CGRect(x: sunCenter.x - innerR, y: sunCenter.y - innerR, width: innerR * 2, height: innerR * 2)
-                ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
-                ctx.setLineWidth(0.65)
-                ctx.strokeEllipse(in: innerRect)
                 ctx.restoreGState()
 
                 // Crisp bright crest rim
                 ctx.setStrokeColor(ink.withAlphaComponent(1.0).cgColor)
-                ctx.setLineWidth(0.95)
-                ctx.strokeEllipse(in: sunRect)
+                ctx.setLineWidth(0.85)
+                ctx.setLineCap(.butt)
+                ctx.addPath(crestPath)
+                ctx.strokePath()
             }
             ctx.restoreGState()
-
-            // Crisp architectural rounded-square aperture border
-            ctx.setStrokeColor(ink.withAlphaComponent(zone == .off ? 0.52 : 0.88).cgColor)
-            ctx.setLineWidth(1.1)
-            ctx.addPath(aperturePath)
-            ctx.strokePath()
             return true
         }
         image.isTemplate = !zone.isXDR
