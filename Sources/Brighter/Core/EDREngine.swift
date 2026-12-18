@@ -90,7 +90,19 @@ private final class MetalEDRTriggerWindow: NSWindow {
         let origin = CGPoint(x: screen.frame.origin.x, y: screen.frame.origin.y + screen.frame.height - 1)
         setFrameOrigin(origin)
         orderFrontRegardless()
+        triggerView?.isPaused = false
         triggerView?.draw()
+    }
+
+    /// Safely stops the MTKView's display link before closing the window so Metal never fires
+    /// into a torn-down window during sleep/wake GPU power transitions.
+    func tearDownAndClose() {
+        triggerView?.isPaused = true
+        triggerView?.delegate = nil
+        contentView = nil
+        triggerView = nil
+        orderOut(nil)
+        close()
     }
 }
 
@@ -243,7 +255,7 @@ final class EDREngine {
         }
         lastAppliedFactor = 1.0
 
-        triggerWindow?.close()
+        triggerWindow?.tearDownAndClose()
         triggerWindow = nil
         baselineGamma = nil
         activeDisplayID = nil

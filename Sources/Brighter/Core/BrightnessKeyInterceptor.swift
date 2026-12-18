@@ -33,6 +33,12 @@ final class BrightnessKeyInterceptor {
     private var runLoopSource: CFRunLoopSource?
     private(set) var isRunning = false
 
+    /// True only when the underlying Mach port is still valid and actively enabled by WindowServer.
+    var isTapHealthy: Bool {
+        guard isRunning, let tap = eventTap else { return false }
+        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
+    }
+
     static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
     }
@@ -51,8 +57,11 @@ final class BrightnessKeyInterceptor {
 
     @discardableResult
     func start() -> Bool {
-        if isRunning, eventTap != nil {
+        if isTapHealthy {
             return true
+        }
+        if isRunning {
+            BrighterLogger.warn("CGEventTap became invalid or disabled; recreating event tap")
         }
         stop()
 
@@ -199,9 +208,26 @@ final class BrightnessKeyInterceptor {
         return true
     }
 
+    /// Re-enables or recreates the CGEventTap after sleep/wake or screen unlock.
+    @discardableResult
+    func ensureAlive() -> Bool {
+        if let tap = eventTap, CFMachPortIsValid(tap) {
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                BrighterLogger.info("Re-enabled CGEventTap after wake/timeout")
+            }
+            if CGEvent.tapIsEnabled(tap: tap) {
+                isRunning = true
+                return true
+            }
+        }
+        return start()
+    }
+
     func stop() {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
         }
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)

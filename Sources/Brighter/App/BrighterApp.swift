@@ -21,12 +21,24 @@ final class BrighterAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var hudController: BrightnessHUDController!
     private var settingsWindowController: BrighterSettingsWindowController!
     private var ipcServer: BrighterIPCServer!
+    private var backgroundActivity: NSObjectProtocol?
     private var globalClickMonitor: Any?
     private let controller = BrighterController.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installSignalSafetyHandlers()
         NSApp.setActivationPolicy(.accessory)
+
+        // Prevent macOS from silently killing or App-Napping this windowless menu bar daemon overnight,
+        // while still allowing the MacBook to enter normal idle system sleep with zero battery penalty.
+        let pi = ProcessInfo.processInfo
+        pi.disableAutomaticTermination("Brighter continuously monitors brightness keys and display state")
+        pi.disableSuddenTermination()
+        backgroundActivity = pi.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Brighter hardware brightness key monitor"
+        )
+        BrighterLogger.info("Brighter launched (v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), accessibility=\(BrightnessKeyInterceptor.isAccessibilityTrusted))")
         if let appIcon = Bundle.main.image(forResource: "AppIcon") {
             NSApp.applicationIconImage = appIcon
         }
@@ -54,6 +66,11 @@ final class BrighterAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        BrighterLogger.flushSync("applicationWillTerminate called; cleaning up EDR & IPC")
+        if let activity = backgroundActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            backgroundActivity = nil
+        }
         ipcServer?.stop()
         controller.shutdownAndRestore()
     }

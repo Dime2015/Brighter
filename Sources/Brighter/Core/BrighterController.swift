@@ -66,6 +66,7 @@ final class BrighterController: ObservableObject {
     private var savedNitsBeforeSleep: Double?
     private var isSystemAsleep = false
     private var observers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
 
     var maxLevel: Int { preferences.curve.maxIndex }
     var sdrMaxLevel: Int { preferences.curve.sdrMaxIndex }
@@ -176,7 +177,7 @@ final class BrighterController: ObservableObject {
         let trusted = BrightnessKeyInterceptor.isAccessibilityTrusted
         isAccessibilityGranted = trusted
         if trusted {
-            isKeyTapActive = keyInterceptor.start()
+            isKeyTapActive = keyInterceptor.ensureAlive()
         } else {
             keyInterceptor.stop()
             isKeyTapActive = false
@@ -586,16 +587,24 @@ final class BrighterController: ObservableObject {
             Task { @MainActor in self?.handleWillSleep() }
         })
         observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleDidWake() }
+            Task { @MainActor in self?.handleDidWake(source: "systemWake") }
         })
         observers.append(ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleDidWake() }
+            Task { @MainActor in self?.handleDidWake(source: "screensWake") }
+        })
+        observers.append(ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionActive(source: "sessionActive") }
         })
         observers.append(nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleDisplayParametersChanged() }
         })
         observers.append(nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.shutdownAndRestore() }
+        })
+
+        let dnc = DistributedNotificationCenter.default()
+        distributedObservers.append(dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSessionActive(source: "screenUnlocked") }
         })
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
@@ -615,10 +624,11 @@ final class BrighterController: ObservableObject {
     private func startBackgroundMonitors() {
         permissionPollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(2.0))
                 guard let self else { return }
                 let trusted = BrightnessKeyInterceptor.isAccessibilityTrusted
-                if trusted != self.isAccessibilityGranted || (trusted && !self.isKeyTapActive) {
+                let healthy = self.keyInterceptor.isTapHealthy
+                if trusted != self.isAccessibilityGranted || (trusted && !healthy) {
                     self.refreshAccessibilityAndStartTap(promptIfNeeded: false)
                 }
             }
@@ -636,23 +646,49 @@ final class BrighterController: ObservableObject {
     private func handleWillSleep() {
         guard !isSystemAsleep else { return }
         isSystemAsleep = true
+        BrighterLogger.info("System/screen entering sleep (targetNits=\(Int(round(targetNits))))")
         animationTask?.cancel()
         animationTask = nil
+        stopHoldGlide(settle: false)
         savedNitsBeforeSleep = targetNits > BrightnessCurve.sdrMaxNits ? targetNits : nil
         edrEngine.disengage()
     }
 
-    private func handleDidWake() {
+    private func handleDidWake(source: String) {
         isSystemAsleep = false
+        BrighterLogger.info("Wake received (\(source)); verifying event tap & display state")
+        refreshAccessibilityAndStartTap(promptIfNeeded: false)
+
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(1000))
             guard let self, !self.isSystemAsleep else { return }
+            self.refreshAccessibilityAndStartTap(promptIfNeeded: false)
+
+            // Ignore DarkWake cycles where the built-in display is still physically asleep.
+            guard let displayID = self.displayBridge.builtInDisplayID(),
+                  CGDisplayIsAsleep(displayID) == 0 else {
+                BrighterLogger.info("Built-in display still asleep after \(source) (DarkWake); deferring restore")
+                return
+            }
+
             if let restored = self.savedNitsBeforeSleep {
                 self.savedNitsBeforeSleep = nil
                 self.setTargetNits(restored, animated: true, showHUD: false)
             } else {
                 self.edrEngine.handleDisplayParametersChanged()
             }
+        }
+    }
+
+    private func handleSessionActive(source: String) {
+        isSystemAsleep = false
+        BrighterLogger.info("Session became active (\(source)); ensuring event tap is alive")
+        refreshAccessibilityAndStartTap(promptIfNeeded: false)
+        if let restored = savedNitsBeforeSleep,
+           let displayID = displayBridge.builtInDisplayID(),
+           CGDisplayIsAsleep(displayID) == 0 {
+            savedNitsBeforeSleep = nil
+            setTargetNits(restored, animated: true, showHUD: false)
         }
     }
 

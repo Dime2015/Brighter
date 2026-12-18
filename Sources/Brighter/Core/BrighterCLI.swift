@@ -50,6 +50,16 @@ enum BrighterCLI {
         case "curve":
             return handleCurve(Array(args.dropFirst()), jsonOutput: jsonOutput)
 
+        case "logs":
+            let path = BrighterLogger.logFileURL.path
+            if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: false).suffix(60)
+                print(lines.joined(separator: "\n"))
+            } else {
+                print("No log file found at \(path)")
+            }
+            return 0
+
         default:
             fail("Unknown command '\(cmd)'. Run `brighter --help` for usage.", jsonOutput: jsonOutput)
             return 2
@@ -356,6 +366,7 @@ enum BrighterCLI {
           brighter curve set <index> <nits> [--json]
           brighter curve set-all <0,...,600,...,1600> [--json]
           brighter curve reset [--json]
+          brighter logs
         """)
     }
 }

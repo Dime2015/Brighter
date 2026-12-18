@@ -154,7 +154,6 @@ struct PlumpSunIcon: View {
             let baseY = canvasSize.height * 0.80
             let spanHalf = unit * 0.42
             // Generous symmetrical 1/2 rising sun hemisphere
-            let domeHeight = spanHalf
             let r = spanHalf
             let centerY = baseY
             let sunCenter = CGPoint(x: midX, y: centerY)
@@ -248,7 +247,6 @@ enum MenuBarSunIconRenderer {
             let midX = rect.midX
             let baseY: CGFloat = 4.4
             let spanHalf: CGFloat = 6.4      // Generous, grounded 1/2 rising sun hemisphere (12.8pt wide)
-            let domeHeight: CGFloat = 6.4    // Full 1/2 solar dome for crisp visual weight in menu bar
             let r: CGFloat = spanHalf
             let centerY = baseY
             let sunCenter = CGPoint(x: midX, y: centerY)
