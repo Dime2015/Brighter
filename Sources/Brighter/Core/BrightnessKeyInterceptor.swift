@@ -8,9 +8,10 @@ enum BrightnessKeyDirection: Sendable {
     case down
 }
 
-/// Intercepts hardware brightness keys (`F1` / `F2`, i.e. `NX_KEYTYPE_BRIGHTNESS_DOWN / UP`)
-/// AND `⌘ Command + F1 / F2` (both standard function keycodes `122`/`120` and media brightness events,
-/// so mouse buttons/wheels bound to `⌘F1` / `⌘F2` work seamlessly alongside the MacBook keyboard!).
+/// Intercepts:
+/// 1. Hardware media brightness keys (`F1` / `F2`, `NX_KEYTYPE_BRIGHTNESS_DOWN / UP`)
+/// 2. `⌘ Command + F1 / F2` (both standard F-keys & media keys, for mouse bindings)
+/// 3. Customizable 3-state Stay-Awake & Blackout shortcut (default `⌥⇧ F1`, works in BOTH media-key and F-key modes)
 @MainActor
 final class BrightnessKeyInterceptor {
     private static let nxSystemDefinedType: UInt32 = 14
@@ -18,22 +19,24 @@ final class BrightnessKeyInterceptor {
     private static let nxKeyTypeBrightnessUp: Int = 2
     private static let nxKeyTypeBrightnessDown: Int = 3
 
-    // macOS virtual keycodes for standard F1 / F2 keys (used by mouse drivers like Logi Options+, BetterMouse, etc.)
     private static let virtualKeyF1: Int64 = 122
     private static let virtualKeyF2: Int64 = 120
 
     var onBrightnessKeyDown: ((_ direction: BrightnessKeyDirection, _ isJumpShortcut: Bool, _ isRepeat: Bool) -> Void)?
     var onBrightnessKeyUp: ((_ direction: BrightnessKeyDirection) -> Void)?
+    var onStayAwakeHotkey: (() -> Void)?
 
     /// Thread-safe snapshots read inside the CGEventTap callback.
     nonisolated(unsafe) var jumpModifier: JumpShortcutModifier = .shift
     nonisolated(unsafe) var enableCommandFunctionKeys: Bool = true
+    nonisolated(unsafe) var stayAwakeHotkey: CustomHotkeyBinding = .defaultStayAwake
+    /// Set true while the user is recording a new shortcut in Settings so keys aren't swallowed.
+    nonisolated(unsafe) var isRecordingShortcut: Bool = false
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private(set) var isRunning = false
 
-    /// True only when the underlying Mach port is still valid and actively enabled by WindowServer.
     var isTapHealthy: Bool {
         guard isRunning, let tap = eventTap else { return false }
         return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
@@ -83,20 +86,38 @@ final class BrightnessKeyInterceptor {
                 return Unmanaged.passUnretained(event)
             }
 
+            // While recording a custom shortcut in Settings, let events pass straight to the recorder.
+            if interceptor.isRecordingShortcut {
+                return Unmanaged.passUnretained(event)
+            }
+
             let flags = event.flags
             let hasShift = flags.contains(.maskShift)
             let hasControl = flags.contains(.maskControl)
             let hasOption = flags.contains(.maskAlternate)
             let hasCommand = flags.contains(.maskCommand)
+            let awakeHotkey = interceptor.stayAwakeHotkey
 
-            // Path 1: Standard keyboard/mouse `⌘ + F1` (122) / `⌘ + F2` (120) keyDown / keyUp events
+            // Path 1: Standard keyboard keyDown / keyUp events
             if type == .keyDown || type == .keyUp {
+                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+
+                // 1a. Customizable Stay-Awake 3-state shortcut (standard keys, including F1=122 / F2=120 / B=11 / etc.)
+                if awakeHotkey.hasAnyModifier && Int(keyCode) == awakeHotkey.keyCode && awakeHotkey.matches(flags: flags) {
+                    if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                        DispatchQueue.main.async {
+                            interceptor.onStayAwakeHotkey?()
+                        }
+                    }
+                    return nil
+                }
+
+                // 1b. Mouse/keyboard `⌘ + F1` (122) / `⌘ + F2` (120)
                 guard interceptor.enableCommandFunctionKeys,
                       hasCommand && !hasControl && !hasOption else {
                     return Unmanaged.passUnretained(event)
                 }
 
-                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
                 let direction: BrightnessKeyDirection
                 if keyCode == BrightnessKeyInterceptor.virtualKeyF1 {
                     direction = .down
@@ -126,13 +147,48 @@ final class BrightnessKeyInterceptor {
                 return Unmanaged.passUnretained(event)
             }
 
+            guard let nsEvent = NSEvent(cgEvent: event),
+                  nsEvent.type == .systemDefined,
+                  nsEvent.subtype.rawValue == BrightnessKeyInterceptor.nxSubtypeAuxControlButtons else {
+                return Unmanaged.passUnretained(event)
+            }
+
+            let data1 = nsEvent.data1
+            let nxCode = (data1 & 0xFFFF0000) >> 16
+            let keyFlags = data1 & 0x0000FFFF
+            let keyState = (keyFlags & 0xFF00) >> 8
+            let isRepeat = (keyFlags & 0x0001) != 0
+
+            let direction: BrightnessKeyDirection
+            let mappedVirtualKey: Int
+            switch nxCode {
+            case BrightnessKeyInterceptor.nxKeyTypeBrightnessUp:
+                direction = .up
+                mappedVirtualKey = Int(BrightnessKeyInterceptor.virtualKeyF2)
+            case BrightnessKeyInterceptor.nxKeyTypeBrightnessDown:
+                direction = .down
+                mappedVirtualKey = Int(BrightnessKeyInterceptor.virtualKeyF1)
+            default:
+                return Unmanaged.passUnretained(event)
+            }
+
+            // 2a. Check if the user bound Stay-Awake to F1 or F2 (e.g. default `⌥⇧ F1`) in media-key mode!
+            if awakeHotkey.hasAnyModifier && mappedVirtualKey == awakeHotkey.keyCode && awakeHotkey.matches(flags: flags) {
+                if keyState == 0x0A && !isRepeat {
+                    DispatchQueue.main.async {
+                        interceptor.onStayAwakeHotkey?()
+                    }
+                }
+                return nil
+            }
+
+            // 2b. Normal / Jump / Command+F1/F2 brightness control
             let isCommandCombo = interceptor.enableCommandFunctionKeys && hasCommand && !hasControl && !hasOption
             let configuredMod = interceptor.jumpModifier
             let isPlainPress = !hasCommand && !hasShift && !hasControl && !hasOption
             let isJumpCombo: Bool
 
             if isCommandCombo {
-                // `⌘ + F1/F2` acts as normal brightness step; `⌘ + ⇧ + F1/F2` acts as instant jump
                 isJumpCombo = hasShift
             } else if hasCommand {
                 return Unmanaged.passUnretained(event)
@@ -151,29 +207,6 @@ final class BrightnessKeyInterceptor {
                 return Unmanaged.passUnretained(event)
             }
 
-            guard let nsEvent = NSEvent(cgEvent: event),
-                  nsEvent.type == .systemDefined,
-                  nsEvent.subtype.rawValue == BrightnessKeyInterceptor.nxSubtypeAuxControlButtons else {
-                return Unmanaged.passUnretained(event)
-            }
-
-            let data1 = nsEvent.data1
-            let keyCode = (data1 & 0xFFFF0000) >> 16
-            let keyFlags = data1 & 0x0000FFFF
-            let keyState = (keyFlags & 0xFF00) >> 8
-            let isRepeat = (keyFlags & 0x0001) != 0
-
-            let direction: BrightnessKeyDirection
-            switch keyCode {
-            case BrightnessKeyInterceptor.nxKeyTypeBrightnessUp:
-                direction = .up
-            case BrightnessKeyInterceptor.nxKeyTypeBrightnessDown:
-                direction = .down
-            default:
-                return Unmanaged.passUnretained(event)
-            }
-
-            // keyState == 0x0A is keyDown; 0x0B is keyUp. Consume both to suppress native macOS HUD.
             if keyState == 0x0A {
                 DispatchQueue.main.async {
                     interceptor.onBrightnessKeyDown?(direction, isJumpCombo, isRepeat)
@@ -208,7 +241,6 @@ final class BrightnessKeyInterceptor {
         return true
     }
 
-    /// Re-enables or recreates the CGEventTap after sleep/wake or screen unlock.
     @discardableResult
     func ensureAlive() -> Bool {
         if let tap = eventTap, CFMachPortIsValid(tap) {

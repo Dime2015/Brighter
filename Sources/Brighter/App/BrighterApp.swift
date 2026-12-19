@@ -50,8 +50,8 @@ final class BrighterAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         setupPopover()
         setupStatusItem()
 
-        controller.onHUDTrigger = { [weak self] _ in
-            self?.hudController.show()
+        controller.onHUDTrigger = { [weak self] screen, _ in
+            self?.hudController.show(on: screen)
         }
         controller.onStatusIconUpdate = { [weak self] in
             self?.updateStatusItemIcon()
@@ -165,9 +165,17 @@ final class BrighterAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func showContextMenu() {
         let menu = NSMenu()
 
-        let titleItem = NSMenuItem(title: "Brighter · \(controller.formattedNits) (\(controller.currentZone.displayBadge))", action: nil, keyEquivalent: "")
+        let primary = controller.primaryDisplay
+        let titleNits = primary.map { $0.targetNits <= 0.5 ? "OFF" : "\(Int(round($0.targetNits))) nits" } ?? "Brighter"
+        let titleItem = NSMenuItem(title: "Brighter · \(titleNits) (\(controller.currentZone.displayBadge))", action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         menu.addItem(titleItem)
+        menu.addItem(.separator())
+
+        let awakeLabel = controller.stayAwakeState.isActive
+            ? "防休眠：\(controller.stayAwakeState.badgeTitle) (\(controller.stayAwakeFormattedRemaining)) → 下一步"
+            : "防休眠息屏切换 (\(controller.preferences.stayAwakeHotkey.displayString))"
+        menu.addItem(makeActionItem(awakeLabel, action: #selector(menuCycleStayAwake)))
         menu.addItem(.separator())
 
         menu.addItem(makeActionItem("全黑灭屏 (0 nits)", action: #selector(menuBlackout)))
@@ -197,6 +205,7 @@ final class BrighterAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         return item
     }
 
+    @objc private func menuCycleStayAwake() { controller.cycleStayAwake(showHUD: true) }
     @objc private func menuBlackout() { controller.jumpToBlackout(showHUD: true) }
     @objc private func menuSDRMax() { controller.jumpToSDRMax(showHUD: true) }
     @objc private func menuCustomXDR() { controller.jumpToCustomXDR(showHUD: true) }

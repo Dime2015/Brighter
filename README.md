@@ -56,7 +56,16 @@
   - 顶部烟熏液态玻璃（Liquid Glass）全胶囊悬浮 HUD（可切换顶部/底部）；
   - 精致刻度尺亮度游标 Popover + 独立双栏原生设置窗口。
 - **全局 CLI 接口（面向脚本与 AI Agent）**：内置 `brighter` 命令行工具，通过本地 Unix Domain Socket 毫秒级读写亮度与全部设置，支持 `--json` 结构化输出。
-- **安全兜底**：正常退出、`SIGINT`/`SIGTERM` 信号中断、系统休眠/唤醒、合盖及屏幕重配置时自动释放 EDR 并还原系统 Gamma 表，不残留花屏或亮度异常。
+- **多屏原生 & DDC/CI 硬件控制**：
+  - 自动识别 **内置 Liquid Retina XDR**、**Apple Studio Display / Pro Display XDR**（原生 `DisplayServices` 60fps 硬件控制）与 **戴尔/LG/明基等普通外接显示器**（Apple Silicon `IOAVService` 原生 DDC/CI I2C 协议，不支持时平滑降级为 Gamma 调暗）；
+  - 三种屏幕路由模式随时切换：**跟随鼠标**（默认，鼠标在哪块屏就只调哪块屏，HUD 同步浮现于该屏顶部）、**多屏百分比联动**、**锁定指定单屏**；外接屏降至 0 档自动叠加纯黑点击穿透遮罩实现真正息屏。
+- **离桌防休眠 & 息屏三态循环（Vibe Coding 专用）**：
+  - 默认快捷键 **`⌥⇧ F1`**（可在设置中自由录制任意组合键）：
+    - 第 1 下：**微光防休眠**（默认保持 1 小时不休眠不锁屏，所有屏幕降至最低微光）；
+    - 第 2 下：**息屏防休眠**（保持电脑全速在线不休眠，所有屏幕彻底全黑息屏）；
+    - 第 3 下：**恢复正常**（释放防休眠并平滑恢复原亮度）；
+  - 防休眠期间随时按 `F1 / F2` 调亮度会自动解除防休眠模式。
+- **安全兜底与过夜常驻**：禁用 macOS 自动终止与 App Nap（不影响正常休眠续航），休眠/DarkWake/解锁后自动自愈重建 `CGEventTap`，退出与异常信号时可靠还原系统 Gamma 与 `IOPMAssertion`；内置 128KB 轮转诊断日志（`brighter logs`）。
 
 ---
 
@@ -103,6 +112,7 @@ cd Brighter
 | `⇧ + F2`（当前 `< 600`） | 精准直达 **600 nits 原生 SDR 满亮**（不开启 EDR） |
 | `⇧ + F2`（当前 `≥ 600`） | 直达 **自定义 XDR 目标亮度**（默认 1200 nits；已在目标档再按直冲满血 XDR） |
 | `⌘ + F1` / `⌘ + F2` | 兼容鼠标绑定的亮度减 / 加（`⌘⇧F1 / ⌘⇧F2` 同样支持直达） |
+| `⌥⇧ + F1`（可自定义） | **三态循环**：微光防休眠（1h）→ 息屏防休眠（1h）→ 恢复正常（按 `F1/F2` 自动解除） |
 | `⌥ + F1` / `⌥ + F2` | 透传系统原生「显示器设置」（当直达修饰键为 `⇧ Shift` 时） |
 
 ---
@@ -116,8 +126,9 @@ cd Brighter
 brighter status
 brighter status --json
 
-# 实时调节亮度 / 档位 / 单步
+# 实时调节亮度 / 档位 / 单步（支持 --display cursor|builtin|external|all|<id>）
 brighter set 300 --hud            # 设到 300 nits 并弹出顶部 HUD
+brighter set 400 --display external
 brighter set off                  # 物理全黑灭屏 (0 nits)
 brighter set sdr-max              # 精准 600 nits 原生 SDR 100%
 brighter set xdr-target           # 跳到自定义 XDR 目标亮度
@@ -126,9 +137,17 @@ brighter set --level 10           # 跳到指定档位
 brighter step up --hud            # 单步提亮
 brighter step down --hud          # 单步调暗
 
+# Vibe Coding 防休眠 & 息屏三态控制
+brighter awake cycle --hud        # 正常 -> 微光防休眠 -> 息屏防休眠 -> 恢复
+brighter awake dim --minutes 60
+brighter awake blackout --minutes 60
+brighter awake off
+
 # 读取与实时修改全部 App 设置
 brighter config get --json
 brighter config set \
+  --routing cursor \              # cursor (跟随鼠标) | sync (多屏联动) | lock (锁定单屏)
+  --awake-minutes 60 \            # 防休眠时长 (0 = 常开)
   --preset balanced \             # compact (10步) | balanced (14步) | fine (18步)
   --transition-ms 240 \           # 柔性过渡时长 (60..480 ms)
   --jump-modifier shift \         # shift | control | option
@@ -138,6 +157,9 @@ brighter config set \
   --hold-acceleration true \      # 长按渐进加速开关
   --cmd-f-keys true \             # ⌘F1 / ⌘F2 鼠标快捷键开关
   --launch-at-login true
+
+# 查看轻量诊断日志
+brighter logs
 
 # 读取或微调非线性亮度曲线
 brighter curve get --json
@@ -168,7 +190,9 @@ Built specifically for **Apple Silicon MacBook Pro (Liquid Retina XDR)** display
   - `⇧ + F2`: Jump cleanly to **600 nits native SDR MAX** when `< 600 nits`; jump to your **customizable XDR target** (default `1200 nits`) when `≥ 600 nits` (press again at target for full XDR).
   - Native support for **`⌘ + F1 / F2`** (both standard function keycodes and media keys) so mouse buttons/wheels bound to `⌘F1 / ⌘F2` work out of the box.
 - **Matte Terracotta Clay design language**: Full-bleed hyper-realistic 1/3 solar limb App Icon, matching 3-state 1/3 solar limb menu bar icon, smoked Liquid Glass top capsule HUD, precision graduated ruler dial popover, and native sidebar Settings window.
-- **Built-in `brighter` CLI**: Script & AI-agent friendly CLI communicating live with the running app over a local Unix Domain Socket (`--json` supported on every command).
+- **Multi-display hardware control & 3 routing modes**: Drives Built-in Liquid Retina XDR, Apple Studio Display / Pro Display XDR (`DisplayServices`), and third-party external monitors like Dell/LG/BenQ via native Apple Silicon `IOAVService` DDC/CI (with automatic Gamma fallback and true 0-nit blackout shields). Switch effortlessly between **Follow Cursor** (default), **Sync All Displays**, and **Lock to Display**.
+- **3-state Vibe Coding Stay-Awake & Blackout shortcut (`⌥⇧F1`, customizable)**: Press once for 1-hour ultra-dim keep-awake, press twice for 1-hour full blackout keep-awake (Mac stays online for remote Vibe Coding), press a third time to restore — or press `F1 / F2` anytime to auto-cancel.
+- **Built-in `brighter` CLI**: Script & AI-agent friendly CLI (`status`, `set --display`, `awake`, `config`, `curve`, `logs`) over a local Unix Domain Socket with `--json` output.
 - **Reliable ColorSync / Gamma safety**: Automatically disengages EDR and restores system Gamma on quit, `SIGINT`/`SIGTERM`, sleep/wake, clamshell, and display reconfiguration.
 
 ### Build & Install

@@ -3,9 +3,7 @@ import Foundation
 /// AI- and script-friendly CLI embedded directly inside the `Brighter` binary (`/opt/homebrew/bin/brighter`).
 /// Talks live to the running GUI app over a local Unix Domain Socket (`~/Library/Application Support/Brighter/control.sock`).
 enum BrighterCLI {
-    /// Returns an exit code if CLI arguments were handled, or `nil` to launch the normal menu bar GUI.
     static func runIfCLI(arguments: [String]) -> Int32? {
-        // Ignore macOS LaunchServices flags like `-psn_0_123456` or `-NSDocumentRevisionsDebugMode`
         let userArgs = arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
         guard !userArgs.isEmpty else { return nil }
 
@@ -22,7 +20,7 @@ enum BrighterCLI {
             return 0
         }
         if cmd == "--version" || cmd == "-v" || cmd == "version" {
-            print("Brighter 1.1.0")
+            print("Brighter 1.2.0")
             return 0
         }
 
@@ -34,15 +32,10 @@ enum BrighterCLI {
             return handleSet(Array(args.dropFirst()), jsonOutput: jsonOutput)
 
         case "step":
-            guard let dir = args.dropFirst().first, dir == "up" || dir == "down" else {
-                fail("Usage: brighter step <up|down> [--hud] [--json]", jsonOutput: jsonOutput)
-                return 2
-            }
-            let showHUD = args.contains("--hud")
-            return runRequest(
-                BrighterIPCRequest(command: "step", direction: dir, showHUD: showHUD),
-                jsonOutput: jsonOutput
-            )
+            return handleStep(Array(args.dropFirst()), jsonOutput: jsonOutput)
+
+        case "awake":
+            return handleAwake(Array(args.dropFirst()), jsonOutput: jsonOutput)
 
         case "config":
             return handleConfig(Array(args.dropFirst()), jsonOutput: jsonOutput)
@@ -69,6 +62,7 @@ enum BrighterCLI {
     private static func handleSet(_ args: [String], jsonOutput: Bool) -> Int32 {
         let animated = !args.contains("--no-animate")
         let showHUD = args.contains("--hud")
+        var display: String?
         var level: Int?
         var nits: Double?
 
@@ -77,6 +71,11 @@ enum BrighterCLI {
             let token = args[i]
             if token == "--no-animate" || token == "--hud" {
                 i += 1
+                continue
+            }
+            if token == "--display", i + 1 < args.count {
+                display = args[i + 1]
+                i += 2
                 continue
             }
             if token == "--level", i + 1 < args.count, let lv = Int(args[i + 1]) {
@@ -97,7 +96,7 @@ enum BrighterCLI {
                 if let val = Double(token) {
                     nits = val
                 } else {
-                    fail("Invalid brightness target '\(token)'. Use a nits number (0..1600), off, sdr-max, xdr-target, xdr-max, or --level <n>.", jsonOutput: jsonOutput)
+                    fail("Invalid brightness target '\(token)'.", jsonOutput: jsonOutput)
                     return 2
                 }
             }
@@ -105,12 +104,45 @@ enum BrighterCLI {
         }
 
         guard level != nil || nits != nil else {
-            fail("Usage: brighter set <nits|off|sdr-max|xdr-target|xdr-max> | brighter set --level <n> [--hud] [--no-animate] [--json]", jsonOutput: jsonOutput)
+            fail("Usage: brighter set <nits|off|sdr-max|xdr-target|xdr-max> [--display cursor|builtin|external|all|<id>] [--hud] [--no-animate] [--json]", jsonOutput: jsonOutput)
             return 2
         }
 
         return runRequest(
-            BrighterIPCRequest(command: "set", nits: nits, level: level, animated: animated, showHUD: showHUD),
+            BrighterIPCRequest(command: "set", display: display, nits: nits, level: level, animated: animated, showHUD: showHUD),
+            jsonOutput: jsonOutput
+        )
+    }
+
+    private static func handleStep(_ args: [String], jsonOutput: Bool) -> Int32 {
+        guard let dir = args.first, dir == "up" || dir == "down" else {
+            fail("Usage: brighter step <up|down> [--display cursor|builtin|external|all|<id>] [--hud] [--json]", jsonOutput: jsonOutput)
+            return 2
+        }
+        let showHUD = args.contains("--hud")
+        var display: String?
+        if let idx = args.firstIndex(of: "--display"), idx + 1 < args.count {
+            display = args[idx + 1]
+        }
+        return runRequest(
+            BrighterIPCRequest(command: "step", display: display, direction: dir, showHUD: showHUD),
+            jsonOutput: jsonOutput
+        )
+    }
+
+    private static func handleAwake(_ args: [String], jsonOutput: Bool) -> Int32 {
+        let action = args.first(where: { !$0.hasPrefix("--") }) ?? "cycle"
+        let showHUD = args.contains("--hud")
+        var minutes: Int?
+        if let idx = args.firstIndex(of: "--minutes"), idx + 1 < args.count {
+            guard let m = Int(args[idx + 1]) else {
+                fail("Invalid --minutes value", jsonOutput: jsonOutput)
+                return 2
+            }
+            minutes = m
+        }
+        return runRequest(
+            BrighterIPCRequest(command: "awake", showHUD: showHUD, awakeAction: action, awakeMinutes: minutes),
             jsonOutput: jsonOutput
         )
     }
@@ -133,6 +165,9 @@ enum BrighterCLI {
             var hudOn: Bool?
             var holdAccel: Bool?
             var cmdF: Bool?
+            var routing: String?
+            var lockedKey: String?
+            var awakeMins: Int?
             var login: Bool?
 
             var i = 0
@@ -144,29 +179,31 @@ enum BrighterCLI {
                 }
                 let val = opts[i + 1]
                 switch key {
-                case "--preset":
-                    preset = val
+                case "--preset": preset = val
                 case "--transition-ms":
                     guard let d = Double(val) else { fail("Invalid --transition-ms '\(val)'", jsonOutput: jsonOutput); return 2 }
                     transitionMs = d
-                case "--jump-modifier":
-                    jumpMod = val
+                case "--jump-modifier": jumpMod = val
                 case "--jump-xdr-nits":
                     guard let d = Double(val) else { fail("Invalid --jump-xdr-nits '\(val)'", jsonOutput: jsonOutput); return 2 }
                     jumpXDR = d
-                case "--hud-position":
-                    hudPos = val
+                case "--hud-position": hudPos = val
                 case "--hud-enabled":
-                    guard let b = parseBool(val) else { fail("Invalid --hud-enabled '\(val)' (use true/false)", jsonOutput: jsonOutput); return 2 }
+                    guard let b = parseBool(val) else { fail("Invalid --hud-enabled", jsonOutput: jsonOutput); return 2 }
                     hudOn = b
                 case "--hold-acceleration":
-                    guard let b = parseBool(val) else { fail("Invalid --hold-acceleration '\(val)' (use true/false)", jsonOutput: jsonOutput); return 2 }
+                    guard let b = parseBool(val) else { fail("Invalid --hold-acceleration", jsonOutput: jsonOutput); return 2 }
                     holdAccel = b
                 case "--cmd-f-keys":
-                    guard let b = parseBool(val) else { fail("Invalid --cmd-f-keys '\(val)' (use true/false)", jsonOutput: jsonOutput); return 2 }
+                    guard let b = parseBool(val) else { fail("Invalid --cmd-f-keys", jsonOutput: jsonOutput); return 2 }
                     cmdF = b
+                case "--routing": routing = val
+                case "--locked-display": lockedKey = val
+                case "--awake-minutes":
+                    guard let m = Int(val) else { fail("Invalid --awake-minutes", jsonOutput: jsonOutput); return 2 }
+                    awakeMins = m
                 case "--launch-at-login":
-                    guard let b = parseBool(val) else { fail("Invalid --launch-at-login '\(val)' (use true/false)", jsonOutput: jsonOutput); return 2 }
+                    guard let b = parseBool(val) else { fail("Invalid --launch-at-login", jsonOutput: jsonOutput); return 2 }
                     login = b
                 default:
                     fail("Unknown config option '\(key)'. Run `brighter --help`.", jsonOutput: jsonOutput)
@@ -185,6 +222,9 @@ enum BrighterCLI {
                 hudEnabled: hudOn,
                 holdAcceleration: holdAccel,
                 enableCommandFunctionKeys: cmdF,
+                routingMode: routing,
+                lockedDisplayKey: lockedKey,
+                stayAwakeDurationMinutes: awakeMins,
                 launchAtLogin: login
             )
             return runRequest(req, jsonOutput: jsonOutput)
@@ -202,20 +242,14 @@ enum BrighterCLI {
         switch sub {
         case "get":
             return runRequest(BrighterIPCRequest(command: "curve.get"), jsonOutput: jsonOutput)
-
         case "reset":
             return runRequest(BrighterIPCRequest(command: "curve.reset"), jsonOutput: jsonOutput)
-
         case "set":
             guard args.count >= 3, let idx = Int(args[1]), let nits = Double(args[2]) else {
                 fail("Usage: brighter curve set <index> <nits> [--json]", jsonOutput: jsonOutput)
                 return 2
             }
-            return runRequest(
-                BrighterIPCRequest(command: "curve.set", stopIndex: idx, stopNits: nits),
-                jsonOutput: jsonOutput
-            )
-
+            return runRequest(BrighterIPCRequest(command: "curve.set", stopIndex: idx, stopNits: nits), jsonOutput: jsonOutput)
         case "set-all":
             guard args.count >= 2 else {
                 fail("Usage: brighter curve set-all 0,4,12,...,600,...,1600 [--json]", jsonOutput: jsonOutput)
@@ -226,11 +260,7 @@ enum BrighterCLI {
                 fail("Provide comma-separated nits starting with 0, containing 600, ending with 1600.", jsonOutput: jsonOutput)
                 return 2
             }
-            return runRequest(
-                BrighterIPCRequest(command: "curve.set-all", customNitsValues: parts),
-                jsonOutput: jsonOutput
-            )
-
+            return runRequest(BrighterIPCRequest(command: "curve.set-all", customNitsValues: parts), jsonOutput: jsonOutput)
         default:
             fail("Usage: brighter curve <get|set|set-all|reset> [--json]", jsonOutput: jsonOutput)
             return 2
@@ -247,12 +277,11 @@ enum BrighterCLI {
             return resp.ok ? 0 : 1
         }
 
-        // Offline fallback when GUI app is not running: allow reading preferences cleanly.
         if req.command == "status" || req.command == "config.get" || req.command == "curve.get" {
             let prefs = BrighterPreferences.load()
             let offline = BrighterStatusSnapshot(
                 running: false,
-                displayName: "Built-in XDR",
+                displayName: "Built-in",
                 nits: 0,
                 level: 0,
                 maxLevel: prefs.curve.maxIndex,
@@ -265,14 +294,14 @@ enum BrighterCLI {
                 keyTapActive: false,
                 launchAtLogin: false,
                 conflictingApps: [],
+                routingMode: prefs.routingMode.rawValue,
+                stayAwakeState: "off",
+                stayAwakeRemainingSeconds: nil,
+                displays: [],
                 preferences: prefs
             )
             let resp = BrighterIPCResponse(ok: true, message: "Brighter GUI is not running; showing saved config.", status: offline)
-            if jsonOutput {
-                printJSON(resp)
-            } else {
-                printHuman(resp, command: req.command)
-            }
+            if jsonOutput { printJSON(resp) } else { printHuman(resp, command: req.command) }
             return 0
         }
 
@@ -297,6 +326,8 @@ enum BrighterCLI {
 
         if command == "config.get" || command == "config.set" {
             let p = s.preferences
+            print("routing: \(p.routingMode.rawValue) (locked: \(p.lockedDisplayKey ?? "none"))")
+            print("awake_hotkey: \(p.stayAwakeHotkey.displayString) (duration: \(p.stayAwakeDurationMinutes == 0 ? "unlimited" : "\(p.stayAwakeDurationMinutes)m"))")
             print("preset: \(p.preset.rawValue) (\(p.curve.maxIndex) steps, SDR anchor @ \(p.curve.sdrMaxIndex))")
             print("transition_ms: \(Int(p.transitionDurationMs))")
             print("jump_modifier: \(p.jumpModifier.rawValue)")
@@ -309,11 +340,11 @@ enum BrighterCLI {
             return
         }
 
-        print("Brighter (\(s.running ? "running" : "stopped")) · \(s.displayName)")
-        print("  brightness : \(Int(round(s.nits))) nits (level \(s.level)/\(s.maxLevel), zone \(s.zone))")
-        print("  edr        : \(s.edrActive ? "active" : "off") (headroom \(String(format: "%.2f", s.observedEDR)), gamma \(String(format: "%.3f", s.appliedGammaFactor)))")
-        print("  keys       : \(s.keyTapActive ? "intercepting F1/F2" : "inactive") (accessibility: \(s.accessibilityGranted))")
-        print("  config     : preset=\(s.preferences.preset.rawValue), transition=\(Int(s.preferences.transitionDurationMs))ms, jump=\(s.preferences.jumpModifier.rawValue), xdrTarget=\(Int(s.preferences.jumpXDRNits)), hud=\(s.preferences.hudPosition.rawValue)")
+        print("Brighter (\(s.running ? "running" : "stopped")) · routing=\(s.routingMode) · awake=\(s.stayAwakeState)\(s.stayAwakeRemainingSeconds.map { " (\($0)s)" } ?? "")")
+        for d in s.displays {
+            print("  [\(d.displayID)] \(d.name) (\(d.backend)): \(Int(round(d.nits))) nits / \(d.percent)% (level \(d.level)/\(d.maxLevel), \(d.zone))")
+        }
+        print("  keys   : \(s.keyTapActive ? "active" : "inactive") (accessibility: \(s.accessibilityGranted), awakeHotkey: \(s.preferences.stayAwakeHotkey.displayString))")
     }
 
     private static func printJSON(_ resp: BrighterIPCResponse) {
@@ -342,16 +373,20 @@ enum BrighterCLI {
 
     private static func printUsage() {
         print("""
-        Brighter CLI — Control built-in XDR brightness & live app settings (AI/script friendly)
+        Brighter CLI — Multi-display XDR & DDC/CI brightness + Stay-Awake controller (AI/script friendly)
 
         USAGE:
           brighter status [--json]
-          brighter set <nits|off|sdr-max|xdr-target|xdr-max> [--hud] [--no-animate] [--json]
-          brighter set --level <index> [--hud] [--no-animate] [--json]
-          brighter step <up|down> [--hud] [--json]
+          brighter set <nits|off|sdr-max|xdr-target|xdr-max> [--display cursor|builtin|external|all|<id>] [--hud] [--no-animate] [--json]
+          brighter set --level <index> [--display ...] [--hud] [--no-animate] [--json]
+          brighter step <up|down> [--display cursor|builtin|external|all|<id>] [--hud] [--json]
+          brighter awake <cycle|dim|blackout|off> [--minutes <0|30|60|120>] [--hud] [--json]
 
           brighter config get [--json]
-          brighter config set [--preset compact|balanced|fine]
+          brighter config set [--routing cursor|sync|lock]
+                              [--locked-display <key>]
+                              [--awake-minutes <0..1440>]
+                              [--preset compact|balanced|fine]
                               [--transition-ms <60..480>]
                               [--jump-modifier shift|control|option]
                               [--jump-xdr-nits <700..1600>]

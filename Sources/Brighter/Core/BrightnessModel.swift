@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 
 /// Operational brightness zone for UI badges, HUD styling, and EDR gating.
@@ -51,6 +53,146 @@ enum HUDPosition: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .top: return "屏幕上方"
         case .bottom: return "屏幕下方"
+        }
+    }
+}
+
+/// Multi-display control routing policy for brightness keys & shortcuts.
+enum DisplayRoutingMode: String, Codable, CaseIterable, Identifiable {
+    case followCursor = "cursor"
+    case syncAll = "sync"
+    case locked = "lock"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .followCursor: return "跟随鼠标"
+        case .syncAll: return "多屏联动"
+        case .locked: return "锁定单屏"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .followCursor: return "鼠标停在哪个屏幕，亮度键就只调那个屏幕"
+        case .syncAll: return "所有屏幕按相同感知百分比同步升降"
+        case .locked: return "无论鼠标在哪，始终只调节指定的某一台屏幕"
+        }
+    }
+}
+
+/// 3-state cycle for the Vibe Coding Keep-Awake / Blackout shortcut.
+enum StayAwakeState: String, Codable, Equatable {
+    case off
+    case dimKeepAwake       // Press 1: keep Mac & screen awake for 1h + dim to ultra-low (~4 nits / 2%)
+    case blackoutKeepAwake  // Press 2: keep Mac awake for 1h + blackout all displays completely (0 nits)
+
+    var isActive: Bool { self != .off }
+
+    var badgeTitle: String {
+        switch self {
+        case .off: return "正常"
+        case .dimKeepAwake: return "微光防休眠"
+        case .blackoutKeepAwake: return "息屏防休眠"
+        }
+    }
+}
+
+/// User-customizable global hotkey binding (supports both standard keys and media F1/F2 keys).
+struct CustomHotkeyBinding: Codable, Equatable, Sendable {
+    var keyCode: Int        // macOS virtual keyCode (e.g. 122 = F1, 120 = F2, 11 = B)
+    var useShift: Bool
+    var useControl: Bool
+    var useOption: Bool
+    var useCommand: Bool
+
+    /// Default Vibe Coding 3-state cycle shortcut: `⌥⇧ F1`
+    static let defaultStayAwake = CustomHotkeyBinding(
+        keyCode: 122,
+        useShift: true,
+        useControl: false,
+        useOption: true,
+        useCommand: false
+    )
+
+    var hasAnyModifier: Bool {
+        useShift || useControl || useOption || useCommand
+    }
+
+    func matches(flags: CGEventFlags) -> Bool {
+        flags.contains(.maskShift) == useShift
+            && flags.contains(.maskControl) == useControl
+            && flags.contains(.maskAlternate) == useOption
+            && flags.contains(.maskCommand) == useCommand
+    }
+
+    var displayString: String {
+        var s = ""
+        if useControl { s += "⌃" }
+        if useOption { s += "⌥" }
+        if useShift { s += "⇧" }
+        if useCommand { s += "⌘" }
+        s += Self.keyName(for: keyCode)
+        return s
+    }
+
+    static func keyName(for keyCode: Int) -> String {
+        switch keyCode {
+        case 122: return "F1"
+        case 120: return "F2"
+        case 99: return "F3"
+        case 118: return "F4"
+        case 96: return "F5"
+        case 97: return "F6"
+        case 98: return "F7"
+        case 100: return "F8"
+        case 101: return "F9"
+        case 109: return "F10"
+        case 103: return "F11"
+        case 111: return "F12"
+        case 49: return "Space"
+        case 36: return "Return"
+        case 53: return "Esc"
+        case 0: return "A"
+        case 11: return "B"
+        case 8: return "C"
+        case 2: return "D"
+        case 14: return "E"
+        case 3: return "F"
+        case 5: return "G"
+        case 4: return "H"
+        case 34: return "I"
+        case 38: return "J"
+        case 40: return "K"
+        case 37: return "L"
+        case 46: return "M"
+        case 45: return "N"
+        case 31: return "O"
+        case 35: return "P"
+        case 12: return "Q"
+        case 15: return "R"
+        case 1: return "S"
+        case 17: return "T"
+        case 32: return "U"
+        case 9: return "V"
+        case 13: return "W"
+        case 7: return "X"
+        case 16: return "Y"
+        case 6: return "Z"
+        case 29: return "0"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 23: return "5"
+        case 22: return "6"
+        case 26: return "7"
+        case 28: return "8"
+        case 25: return "9"
+        case 27: return "-"
+        case 24: return "="
+        default: return "Key(\(keyCode))"
         }
     }
 }
@@ -182,16 +324,19 @@ struct BrightnessCurve: Codable, Equatable {
         index > sdrMaxIndex
     }
 
-    func nits(forLevel level: Int) -> Double {
-        let idx = max(0, min(maxIndex, level))
+    func nits(forLevel level: Int, allowXDR: Bool = true) -> Double {
+        let cap = allowXDR ? maxIndex : sdrMaxIndex
+        let idx = max(0, min(cap, level))
         return stops[idx].nits
     }
 
-    /// Maps an arbitrary equivalent nits value to a continuous visual level `0.0 ... maxIndex`.
-    func continuousLevel(forNits nits: Double) -> Double {
+    /// Maps an arbitrary equivalent nits value to a continuous visual level `0.0 ... maxIndex` (or `0...sdrMaxIndex` for SDR-only).
+    func continuousLevel(forNits nits: Double, allowXDR: Bool = true) -> Double {
+        let capIdx = allowXDR ? maxIndex : sdrMaxIndex
+        let capNits = allowXDR ? Self.xdrPeakNits : Self.sdrMaxNits
         if nits <= 0.1 { return 0.0 }
-        if nits >= Self.xdrPeakNits - 0.5 { return Double(maxIndex) }
-        for i in 0..<maxIndex {
+        if nits >= capNits - 0.5 { return Double(capIdx) }
+        for i in 0..<capIdx {
             let low = stops[i].nits
             let high = stops[i + 1].nits
             if nits >= low && nits <= high {
@@ -199,17 +344,18 @@ struct BrightnessCurve: Codable, Equatable {
                 return Double(i) + (nits - low) / span
             }
         }
-        return Double(maxIndex)
+        return Double(capIdx)
     }
 
     /// Returns the nearest discrete level index for an equivalent nits value (in perceptual space!).
-    func nearestLevel(forNits nits: Double) -> Int {
+    func nearestLevel(forNits nits: Double, allowXDR: Bool = true) -> Int {
+        let capIdx = allowXDR ? maxIndex : sdrMaxIndex
         if nits <= 0.5 { return 0 }
         if abs(nits - Self.sdrMaxNits) <= 6.0 { return sdrMaxIndex }
-        let targetP = Self.perceptualCoordinate(forNits: nits)
+        let targetP = Self.perceptualCoordinate(forNits: min(allowXDR ? Self.xdrPeakNits : Self.sdrMaxNits, nits))
         var bestIdx = 0
         var bestDist = Double.greatestFiniteMagnitude
-        for stop in stops {
+        for stop in stops where stop.index <= capIdx {
             let d = abs(Self.perceptualCoordinate(forNits: stop.nits) - targetP)
             if d < bestDist {
                 bestDist = d
@@ -219,22 +365,22 @@ struct BrightnessCurve: Codable, Equatable {
         return bestIdx
     }
 
-    func nextHigherNits(from currentNits: Double) -> Double {
-        for stop in stops where stop.nits > currentNits + 1.5 {
+    func nextHigherNits(from currentNits: Double, allowXDR: Bool = true) -> Double {
+        let capIdx = allowXDR ? maxIndex : sdrMaxIndex
+        for stop in stops where stop.index <= capIdx && stop.nits > currentNits + 1.5 {
             return stop.nits
         }
-        return Self.xdrPeakNits
+        return allowXDR ? Self.xdrPeakNits : Self.sdrMaxNits
     }
 
-    func nextLowerNits(from currentNits: Double) -> Double {
-        for stop in stops.reversed() where stop.nits < currentNits - 1.5 {
+    func nextLowerNits(from currentNits: Double, allowXDR: Bool = true) -> Double {
+        let capIdx = allowXDR ? maxIndex : sdrMaxIndex
+        for stop in stops.reversed() where stop.index <= capIdx && stop.nits < currentNits - 1.5 {
             return stop.nits
         }
         return 0.0
     }
 
-    /// Continuous human-perceptual coordinate across 0 -> 600 SDR (0.0...1.0) -> 1600 XDR (1.0...1.562).
-    /// Interpolating transitions in this coordinate guarantees silky, eye-friendly dimming with zero dark-end flashes.
     static func perceptualCoordinate(forNits nits: Double) -> Double {
         let clamped = max(0.0, min(xdrPeakNits, nits))
         if clamped <= 0.01 { return 0.0 }
@@ -248,9 +394,6 @@ struct BrightnessCurve: Codable, Equatable {
         return sdrMaxNits * pow(clamped, perceptualGamma)
     }
 
-    /// Converts equivalent nits to `(perceptualSDR: 0...1, xdrAmount: 0...1)`.
-    /// - `nits <= 600`: `xdrAmount == 0.0` (EDR completely OFF, native Gamma untouched).
-    /// - `nits > 600`: `perceptualSDR == 1.0` and `xdrAmount` linearly tracks perceptual gamma ratio `0...1`.
     static func hardwareComponents(forNits nits: Double) -> (perceptualSDR: Float, xdrAmount: Float) {
         if nits <= 0.1 {
             return (0.0, 0.0)
@@ -259,7 +402,7 @@ struct BrightnessCurve: Codable, Equatable {
             let p = perceptualCoordinate(forNits: nits)
             return (Float(max(0.0, min(1.0, p))), 0.0)
         }
-        let maxP = perceptualCoordinate(forNits: xdrPeakNits) // ~1.562
+        let maxP = perceptualCoordinate(forNits: xdrPeakNits)
         let currentP = perceptualCoordinate(forNits: nits)
         let normalized = (currentP - 1.0) / (maxP - 1.0)
         return (1.0, Float(max(0.0, min(1.0, normalized))))
@@ -281,7 +424,6 @@ struct BrightnessCurve: Codable, Equatable {
         stops[index].nits = round(max(minAllowed, min(maxAllowed, rawValue)))
     }
 
-    /// Builds a validated custom curve from an explicit array of nits values (must start at 0, contain 600, end at 1600).
     static func custom(nitsValues: [Double]) -> BrightnessCurve? {
         guard nitsValues.count >= 4 else { return nil }
         let sorted = nitsValues.sorted()
@@ -313,21 +455,31 @@ struct BrighterPreferences: Codable, Equatable {
     var jumpModifier: JumpShortcutModifier = .shift
     /// Customizable target nits when triggering XDR jump at/above 600 nits (default: 1200 nits).
     var jumpXDRNits: Double = 1200.0
-    /// Smooth progressive fade duration in milliseconds (default: 240ms, Lunar-like silky ramp).
+    /// Smooth progressive fade duration in milliseconds (default: 240ms).
     var transitionDurationMs: Double = 240.0
-    /// Floating HUD screen position (default: top, beneath menu bar / notch).
+    /// Floating HUD screen position (default: top).
     var hudPosition: HUDPosition = .top
     /// Whether to display the floating HUD on F1 / F2 keypresses.
     var hudEnabled: Bool = true
     /// Progressive smooth velocity acceleration when holding down F1 / F2.
     var holdAcceleration: Bool = true
-    /// Also intercept Command+F1 / Command+F2 (both standard F-keys & media keys) for mouse button bindings.
+    /// Also intercept Command+F1 / Command+F2 for mouse button bindings.
     var enableCommandFunctionKeys: Bool = true
+    /// Multi-display routing mode (cursor / sync / lock).
+    var routingMode: DisplayRoutingMode = .followCursor
+    /// Persistent key of the locked display when `routingMode == .locked`.
+    var lockedDisplayKey: String? = nil
+    /// Customizable 3-state Stay-Awake & Blackout shortcut (default: `⌥⇧ F1`).
+    var stayAwakeHotkey: CustomHotkeyBinding = .defaultStayAwake
+    /// Keep-awake countdown duration in minutes (default: 60; 0 = unlimited).
+    var stayAwakeDurationMinutes: Int = 60
 
     private static let defaultsKey = "Brighter.Preferences.v3"
 
     enum CodingKeys: String, CodingKey {
-        case preset, curve, jumpModifier, jumpXDRNits, transitionDurationMs, hudPosition, hudEnabled, holdAcceleration, enableCommandFunctionKeys
+        case preset, curve, jumpModifier, jumpXDRNits, transitionDurationMs, hudPosition, hudEnabled,
+             holdAcceleration, enableCommandFunctionKeys, routingMode, lockedDisplayKey,
+             stayAwakeHotkey, stayAwakeDurationMinutes
     }
 
     init() {}
@@ -343,6 +495,10 @@ struct BrighterPreferences: Codable, Equatable {
         self.hudEnabled = try c.decodeIfPresent(Bool.self, forKey: .hudEnabled) ?? true
         self.holdAcceleration = try c.decodeIfPresent(Bool.self, forKey: .holdAcceleration) ?? true
         self.enableCommandFunctionKeys = try c.decodeIfPresent(Bool.self, forKey: .enableCommandFunctionKeys) ?? true
+        self.routingMode = try c.decodeIfPresent(DisplayRoutingMode.self, forKey: .routingMode) ?? .followCursor
+        self.lockedDisplayKey = try c.decodeIfPresent(String.self, forKey: .lockedDisplayKey)
+        self.stayAwakeHotkey = try c.decodeIfPresent(CustomHotkeyBinding.self, forKey: .stayAwakeHotkey) ?? .defaultStayAwake
+        self.stayAwakeDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .stayAwakeDurationMinutes) ?? 60
     }
 
     static func load() -> BrighterPreferences {

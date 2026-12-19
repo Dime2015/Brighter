@@ -1,21 +1,135 @@
 import AppKit
 import SwiftUI
 
+/// Interactive hotkey recorder button allowing the user to bind ANY modifier + key combo
+/// (including F1–F12, letters, Space) to the 3-state Stay-Awake & Blackout shortcut.
+private struct HotkeyRecorderButton: View {
+    @ObservedObject var controller: BrighterController
+    @Binding var binding: CustomHotkeyBinding
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var isRecording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                if isRecording {
+                    stopRecording()
+                } else {
+                    startRecording()
+                }
+            } label: {
+                Text(isRecording ? "请按下组合键…" : binding.displayString)
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isRecording ? Color.white : BrighterTheme.accentDeep(scheme))
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isRecording ? BrighterTheme.accent(scheme) : BrighterTheme.accentWash(scheme))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(BrighterTheme.accent(scheme).opacity(0.45), lineWidth: 0.8)
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+
+            if binding != .defaultStayAwake {
+                Button("默认") {
+                    stopRecording()
+                    binding = .defaultStayAwake
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                .buttonStyle(.plain)
+            }
+        }
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private func startRecording() {
+        isRecording = true
+        controller.isRecordingShortcut = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .systemDefined]) { event in
+            // Esc cancels recording
+            if event.type == .keyDown && event.keyCode == 53 {
+                stopRecording()
+                return nil
+            }
+
+            let flags = event.modifierFlags
+            let shift = flags.contains(.shift)
+            let ctrl = flags.contains(.control)
+            let opt = flags.contains(.option)
+            let cmd = flags.contains(.command)
+            guard shift || ctrl || opt || cmd else {
+                return nil
+            }
+
+            if event.type == .systemDefined && event.subtype.rawValue == 8 {
+                let data1 = event.data1
+                let nxCode = (data1 & 0xFFFF0000) >> 16
+                let keyState = ((data1 & 0x0000FFFF) & 0xFF00) >> 8
+                if keyState == 0x0A {
+                    if nxCode == 3 {
+                        binding = CustomHotkeyBinding(keyCode: 122, useShift: shift, useControl: ctrl, useOption: opt, useCommand: cmd)
+                        stopRecording()
+                        return nil
+                    } else if nxCode == 2 {
+                        binding = CustomHotkeyBinding(keyCode: 120, useShift: shift, useControl: ctrl, useOption: opt, useCommand: cmd)
+                        stopRecording()
+                        return nil
+                    }
+                }
+                return nil
+            }
+
+            if event.type == .keyDown {
+                binding = CustomHotkeyBinding(
+                    keyCode: Int(event.keyCode),
+                    useShift: shift,
+                    useControl: ctrl,
+                    useOption: opt,
+                    useCommand: cmd
+                )
+                stopRecording()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func stopRecording() {
+        isRecording = false
+        controller.isRecordingShortcut = false
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+}
+
 /// Dedicated Lunar-7-inspired native Settings window:
-/// warm alabaster sidebar with tinted icon badges + clean grouped cards with Hermès terracotta controls.
+/// warm alabaster sidebar + grouped matte-clay cards for Multi-Display Routing, Stay-Awake, Shortcuts & Curves.
 struct BrighterSettingsView: View {
     @ObservedObject var controller: BrighterController
     @Environment(\.colorScheme) private var scheme
 
     enum Section: String, CaseIterable, Identifiable {
-        case general = "通用与快捷键"
+        case general = "通用与多屏"
+        case shortcuts = "快捷键与防休眠"
         case curve = "亮度曲线"
 
         var id: String { rawValue }
 
         var icon: String {
             switch self {
-            case .general: return "gearshape"
+            case .general: return "display.2"
+            case .shortcuts: return "command"
             case .curve: return "sun.max"
             }
         }
@@ -31,11 +145,11 @@ struct BrighterSettingsView: View {
                 .frame(width: 1)
             detailPane
         }
-        .frame(width: 660, height: 520)
+        .frame(width: 680, height: 540)
         .background(BrighterTheme.detailCanvas(scheme))
     }
 
-    // MARK: - Left Warm Alabaster Sidebar
+    // MARK: - Left Sidebar
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -57,11 +171,7 @@ struct BrighterSettingsView: View {
                     HStack(spacing: 9) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(
-                                    active
-                                        ? Color.white.opacity(0.22)
-                                        : BrighterTheme.accentWash(scheme)
-                                )
+                                .fill(active ? Color.white.opacity(0.22) : BrighterTheme.accentWash(scheme))
                                 .frame(width: 22, height: 22)
                             Image(systemName: section.icon)
                                 .font(.system(size: 11, weight: .semibold))
@@ -92,22 +202,23 @@ struct BrighterSettingsView: View {
                 Text("CLI: brighter --help")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(BrighterTheme.accent(scheme).opacity(0.9))
-                Text("Built-in Liquid Retina XDR")
+                Text("已连接 \(controller.displays.count) 台显示器")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(BrighterTheme.inkSecondary(scheme))
-                Text("0 – 600 SDR · 1600 Peak XDR")
-                    .font(.system(size: 9.5, design: .monospaced))
+                Text(controller.displays.map { $0.name }.joined(separator: " · "))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(BrighterTheme.inkSecondary(scheme).opacity(0.75))
+                    .lineLimit(2)
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 14)
         }
         .padding(.horizontal, 10)
-        .frame(width: 188)
+        .frame(width: 192)
         .background(BrighterTheme.sidebarSurface(scheme))
     }
 
-    // MARK: - Right Detail Canvas
+    // MARK: - Detail Pane
 
     private var detailPane: some View {
         VStack(spacing: 0) {
@@ -142,9 +253,12 @@ struct BrighterSettingsView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 14) {
-                    if selectedSection == .general {
+                    switch selectedSection {
+                    case .general:
                         generalSectionContent
-                    } else {
+                    case .shortcuts:
+                        shortcutsSectionContent
+                    case .curve:
                         curveSectionContent
                     }
                 }
@@ -154,11 +268,98 @@ struct BrighterSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - General & Shortcuts Section
+    // MARK: - Section 1: General & Multi-Display Routing
 
     private var generalSectionContent: some View {
         VStack(spacing: 14) {
-            settingsGroup(title: "启动与悬浮提示（HUD）") {
+            settingsGroup(title: "多屏控制路由") {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 5) {
+                        ForEach(DisplayRoutingMode.allCases) { mode in
+                            let selected = controller.preferences.routingMode == mode
+                            Button {
+                                controller.preferences.routingMode = mode
+                                if mode == .locked && controller.preferences.lockedDisplayKey == nil {
+                                    controller.preferences.lockedDisplayKey = controller.primaryDisplay?.persistentKey
+                                }
+                            } label: {
+                                Text(mode.displayName)
+                                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? Color.white : BrighterTheme.inkPrimary(scheme))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 28)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                            .fill(selected ? BrighterTheme.accent(scheme) : BrighterTheme.pillSurface(scheme))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text(controller.preferences.routingMode.description)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+
+                    if controller.preferences.routingMode == .locked {
+                        groupDivider
+                        HStack {
+                            Text("锁定目标屏幕")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Spacer()
+                            HStack(spacing: 5) {
+                                ForEach(controller.displays) { d in
+                                    let isLocked = controller.preferences.lockedDisplayKey == d.persistentKey
+                                    Button {
+                                        controller.preferences.lockedDisplayKey = d.persistentKey
+                                    } label: {
+                                        Text(d.name)
+                                            .font(.system(size: 11, weight: isLocked ? .semibold : .medium))
+                                            .foregroundStyle(isLocked ? Color.white : BrighterTheme.inkPrimary(scheme))
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 24)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(isLocked ? BrighterTheme.accent(scheme) : BrighterTheme.pillSurface(scheme))
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    groupDivider
+
+                    // Connected displays summary list
+                    VStack(spacing: 6) {
+                        ForEach(controller.displays) { d in
+                            HStack(spacing: 8) {
+                                Image(systemName: d.isBuiltIn ? "laptopcomputer" : "display")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(BrighterTheme.accent(scheme))
+                                    .frame(width: 16)
+                                Text(d.name)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                                Text(d.backend.badgeText)
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(BrighterTheme.accentDeep(scheme))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(BrighterTheme.accentWash(scheme)))
+                                Spacer()
+                                Text(d.knowsExactNits ? "\(Int(round(d.targetNits))) nits" : "\(d.targetSDRPercent)%")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                            }
+                        }
+                    }
+                }
+            }
+
+            settingsGroup(title: "启动、HUD 与权限") {
                 Toggle(isOn: Binding(
                     get: { controller.launchAtLogin },
                     set: { controller.setLaunchAtLogin($0) }
@@ -181,7 +382,7 @@ struct BrighterSettingsView: View {
                         Text("亮度 HUD 浮窗位置")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(BrighterTheme.inkPrimary(scheme))
-                        Text("按 F1 / F2 时浮现的小窗口显示位置")
+                        Text("在当前被调屏幕的顶部或底部显示液态玻璃胶囊")
                             .font(.system(size: 10.5))
                             .foregroundStyle(BrighterTheme.inkSecondary(scheme))
                     }
@@ -211,10 +412,10 @@ struct BrighterSettingsView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("辅助功能权限（F1 / F2 接管）")
+                        Text("辅助功能权限（接管亮度键与快捷键）")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(BrighterTheme.inkPrimary(scheme))
-                        Text(controller.isAccessibilityGranted ? "已授权，键盘亮度键与快捷直达正常运行" : "需要授权以替换原生 16 格亮度控制")
+                        Text(controller.isAccessibilityGranted ? "已授权，键盘/鼠标亮度键与防休眠快捷键正常运行" : "需要授权以接管 F1/F2 与全局快捷键")
                             .font(.system(size: 10.5))
                             .foregroundStyle(BrighterTheme.inkSecondary(scheme))
                     }
@@ -241,9 +442,63 @@ struct BrighterSettingsView: View {
                     }
                 }
             }
+        }
+    }
 
-            settingsGroup(title: "直达快捷键与柔性过渡") {
-                VStack(alignment: .leading, spacing: 8) {
+    // MARK: - Section 2: Stay-Awake & Shortcuts
+
+    private var shortcutsSectionContent: some View {
+        VStack(spacing: 14) {
+            settingsGroup(title: "离桌防休眠 & 息屏（Vibe Coding 三态循环）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("三态循环快捷键")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Text("第 1 下微光防休眠 · 第 2 下全黑息屏防休眠 · 第 3 下恢复（按 F1/F2 也会自动解除）")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                        }
+                        Spacer()
+                        HotkeyRecorderButton(
+                            controller: controller,
+                            binding: $controller.preferences.stayAwakeHotkey
+                        )
+                    }
+
+                    groupDivider
+
+                    HStack {
+                        Text("防休眠保持时长")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                        Spacer()
+                        HStack(spacing: 4) {
+                            ForEach([30, 60, 120, 240, 0], id: \.self) { mins in
+                                let selected = controller.preferences.stayAwakeDurationMinutes == mins
+                                Button {
+                                    controller.preferences.stayAwakeDurationMinutes = mins
+                                } label: {
+                                    Text(mins == 0 ? "常开" : (mins >= 60 ? "\(mins / 60)h" : "\(mins)m"))
+                                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium, design: .monospaced))
+                                        .foregroundStyle(selected ? Color.white : BrighterTheme.inkPrimary(scheme))
+                                        .padding(.horizontal, 9)
+                                        .frame(height: 23)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(selected ? BrighterTheme.accent(scheme) : BrighterTheme.pillSurface(scheme))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            settingsGroup(title: "亮度直达、长按加速与鼠标键") {
+                VStack(alignment: .leading, spacing: 10) {
                     Text("快捷直达修饰键")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(BrighterTheme.inkPrimary(scheme))
@@ -272,111 +527,90 @@ struct BrighterSettingsView: View {
                     HStack(spacing: 12) {
                         Text("\(sym)F1  全黑灭屏")
                         Text("·")
-                        Text("\(sym)F2  600 nits SDR")
+                        Text("\(sym)F2  600 nits / 100%")
                         Text("·")
                         Text("≥600 \(sym)F2  XDR 目标")
                     }
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(BrighterTheme.inkSecondary(scheme))
-                }
 
-                groupDivider
+                    groupDivider
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("XDR 快捷直达目标亮度")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("XDR 快捷直达目标亮度")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Spacer()
+                            Text("\(Int(round(controller.preferences.jumpXDRNits))) nits")
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(BrighterTheme.accent(scheme))
+                                .fixedSize()
+                        }
+                        Slider(value: $controller.preferences.jumpXDRNits, in: 700...1600, step: 50)
+                            .tint(BrighterTheme.accent(scheme))
+                    }
+
+                    groupDivider
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("柔性渐进过渡时长")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Text("60fps 人眼感知空间 Ease-Out 缓动")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                        }
                         Spacer()
-                        Text("\(Int(round(controller.preferences.jumpXDRNits))) nits")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        Slider(value: $controller.preferences.transitionDurationMs, in: 100...420, step: 20)
+                            .frame(width: 110)
+                            .tint(BrighterTheme.accent(scheme))
+                        Text("\(Int(controller.preferences.transitionDurationMs)) ms")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(BrighterTheme.accent(scheme))
-                            .lineLimit(1)
+                            .frame(width: 52, alignment: .trailing)
                             .fixedSize()
                     }
 
-                    Slider(value: $controller.preferences.jumpXDRNits, in: 700...1600, step: 50)
-                        .tint(BrighterTheme.accent(scheme))
+                    groupDivider
 
-                    HStack(spacing: 6) {
-                        ForEach([850.0, 1000.0, 1200.0, 1400.0, 1600.0], id: \.self) { preset in
-                            let selected = abs(controller.preferences.jumpXDRNits - preset) < 20
-                            Button {
-                                controller.preferences.jumpXDRNits = preset
-                            } label: {
-                                Text(preset >= 1590 ? "满 XDR" : "\(Int(preset))")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(selected ? BrighterTheme.accentDeep(scheme) : BrighterTheme.inkSecondary(scheme))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(selected ? BrighterTheme.accentWash(scheme) : BrighterTheme.pillSurface(scheme))
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                    Toggle(isOn: $controller.preferences.holdAcceleration) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("长按 F1 / F2 渐进加速")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Text("初段柔和，按住越久丝滑提速（内置屏 600 nits 带轻微磁吸停顿）")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrighterTheme.inkSecondary(scheme))
                         }
                     }
-                }
+                    .toggleStyle(HermesToggleStyle())
 
-                groupDivider
+                    groupDivider
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("柔性渐进过渡时长")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(BrighterTheme.inkPrimary(scheme))
-                        Text("人眼感知空间 60fps Ease-Out 缓动，柔和不闪眼")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                    Toggle(isOn: $controller.preferences.enableCommandFunctionKeys) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("同时支持 ⌘F1 / ⌘F2 调节亮度")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(BrighterTheme.inkPrimary(scheme))
+                            Text("兼容已绑定 ⌘F1 / ⌘F2 的鼠标按键与滚轮")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrighterTheme.inkSecondary(scheme))
+                        }
                     }
-                    Spacer()
-                    Slider(value: $controller.preferences.transitionDurationMs, in: 100...420, step: 20)
-                        .frame(width: 110)
-                        .tint(BrighterTheme.accent(scheme))
-                    Text("\(Int(controller.preferences.transitionDurationMs)) ms")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(BrighterTheme.accent(scheme))
-                        .frame(width: 52, alignment: .trailing)
-                        .fixedSize()
+                    .toggleStyle(HermesToggleStyle())
                 }
-
-                groupDivider
-
-                Toggle(isOn: $controller.preferences.holdAcceleration) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("长按 F1 / F2 渐进加速")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(BrighterTheme.inkPrimary(scheme))
-                        Text("初段柔和精准，按住越久丝滑提速直达 0 或满亮（升至 600 nits 带轻微磁吸停顿）")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(BrighterTheme.inkSecondary(scheme))
-                    }
-                }
-                .toggleStyle(HermesToggleStyle())
-
-                groupDivider
-
-                Toggle(isOn: $controller.preferences.enableCommandFunctionKeys) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("同时支持 ⌘F1 / ⌘F2 调节亮度")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(BrighterTheme.inkPrimary(scheme))
-                        Text("兼容已绑定 ⌘F1 / ⌘F2 的鼠标按键与滚轮（⌘⇧F1 / ⌘⇧F2 同样支持直达跳档）")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(BrighterTheme.inkSecondary(scheme))
-                    }
-                }
-                .toggleStyle(HermesToggleStyle())
             }
         }
     }
 
-    // MARK: - Curve Section
+    // MARK: - Section 3: Curve
 
     private var curveSectionContent: some View {
         let sdrIdx = controller.sdrMaxLevel
         let maxIdx = controller.maxLevel
+        let primary = controller.primaryDisplay
 
         return VStack(spacing: 14) {
             settingsGroup(title: "步长密度预设") {
@@ -416,6 +650,7 @@ struct BrighterSettingsView: View {
                     ForEach(controller.preferences.curve.stops) { stop in
                         let idx = stop.index
                         let isLocked = controller.preferences.curve.isLockedAnchor(idx)
+                        let currentIdx = primary.map { controller.nearestLevel(for: $0) } ?? -1
 
                         HStack(spacing: 10) {
                             Text(String(format: "%02d", idx))
@@ -449,13 +684,13 @@ struct BrighterSettingsView: View {
                             }
 
                             Button {
-                                controller.setLevel(idx, animated: true, showHUD: false)
+                                controller.setLevel(idx, for: primary?.displayID, animated: true, showHUD: false)
                             } label: {
                                 Text(idx == maxIdx ? "MAX XDR" : "\(Int(stop.nits)) nits")
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .monospacedDigit()
                                     .foregroundStyle(
-                                        controller.nearestLevel == idx
+                                        currentIdx == idx
                                             ? BrighterTheme.accent(scheme)
                                             : BrighterTheme.inkPrimary(scheme).opacity(0.85)
                                     )
@@ -493,7 +728,6 @@ struct BrighterSettingsView: View {
     }
 }
 
-/// Warm terracotta area graph matching Lunar 7's ambient-brightness curve aesthetic.
 private struct NonlinearCurveGraph: View {
     @ObservedObject var controller: BrighterController
     @Environment(\.colorScheme) private var scheme
@@ -501,6 +735,7 @@ private struct NonlinearCurveGraph: View {
     var body: some View {
         let maxIdx = controller.maxLevel
         let sdrIdx = controller.sdrMaxLevel
+        let currentIdx = controller.primaryDisplay.map { controller.nearestLevel(for: $0) } ?? -1
 
         Canvas { ctx, size in
             let padX: CGFloat = 12
@@ -551,7 +786,7 @@ private struct NonlinearCurveGraph: View {
 
             for stop in stops {
                 let p = pt(level: Double(stop.index), nits: stop.nits)
-                let isCurrent = stop.index == controller.nearestLevel
+                let isCurrent = stop.index == currentIdx
                 let r: CGFloat = isCurrent ? 3.8 : (stop.index == sdrIdx ? 2.8 : 1.7)
                 let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
                 ctx.fill(Path(ellipseIn: rect), with: .color(isCurrent ? BrighterTheme.cardSurface(scheme) : accent))
@@ -580,7 +815,7 @@ final class BrighterSettingsWindowController {
     func show() {
         if window == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 660, height: 520),
+                contentRect: NSRect(x: 0, y: 0, width: 680, height: 540),
                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false

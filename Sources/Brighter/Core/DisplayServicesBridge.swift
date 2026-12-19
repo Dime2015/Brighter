@@ -59,6 +59,31 @@ final class DisplayServicesBridge: @unchecked Sendable {
         }
     }
 
+    @MainActor
+    func screen(for displayID: CGDirectDisplayID) -> NSScreen? {
+        NSScreen.screens.first { $0.displayID == displayID }
+    }
+
+    @MainActor
+    func screenUnderMouse() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        if let hit = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+            return hit
+        }
+        return NSScreen.main ?? builtInScreen() ?? NSScreen.screens.first
+    }
+
+    /// Stable human-friendly identifier for a display that persists across reboots & replugs.
+    func persistentDisplayKey(for displayID: CGDirectDisplayID) -> String {
+        if CGDisplayIsBuiltin(displayID) != 0 {
+            return "builtin"
+        }
+        let vendor = CGDisplayVendorNumber(displayID)
+        let model = CGDisplayModelNumber(displayID)
+        let serial = CGDisplaySerialNumber(displayID)
+        return String(format: "ext-%04x-%04x-%08x", vendor, model, serial)
+    }
+
     func canChangeBrightness(displayID: CGDirectDisplayID) -> Bool {
         canChangeFn?(displayID) ?? true
     }

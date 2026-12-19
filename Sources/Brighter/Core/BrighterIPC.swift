@@ -4,11 +4,16 @@ import Foundation
 /// Wire request/response payloads for local Unix Domain Socket IPC between `brighter` CLI and the running GUI app.
 struct BrighterIPCRequest: Codable {
     let command: String
+    let display: String?          // "cursor" | "builtin" | "external" | "all" | "<displayID>" | "<persistentKey>"
     let nits: Double?
     let level: Int?
     let direction: String?
     let animated: Bool?
     let showHUD: Bool?
+
+    // Stay-Awake commands
+    let awakeAction: String?      // "cycle" | "dim" | "blackout" | "off"
+    let awakeMinutes: Int?
 
     // Config updates
     let preset: String?
@@ -19,6 +24,9 @@ struct BrighterIPCRequest: Codable {
     let hudEnabled: Bool?
     let holdAcceleration: Bool?
     let enableCommandFunctionKeys: Bool?
+    let routingMode: String?      // "cursor" | "sync" | "lock"
+    let lockedDisplayKey: String?
+    let stayAwakeDurationMinutes: Int?
     let launchAtLogin: Bool?
 
     // Curve edits
@@ -28,11 +36,14 @@ struct BrighterIPCRequest: Codable {
 
     init(
         command: String,
+        display: String? = nil,
         nits: Double? = nil,
         level: Int? = nil,
         direction: String? = nil,
         animated: Bool? = nil,
         showHUD: Bool? = nil,
+        awakeAction: String? = nil,
+        awakeMinutes: Int? = nil,
         preset: String? = nil,
         transitionDurationMs: Double? = nil,
         jumpModifier: String? = nil,
@@ -41,17 +52,23 @@ struct BrighterIPCRequest: Codable {
         hudEnabled: Bool? = nil,
         holdAcceleration: Bool? = nil,
         enableCommandFunctionKeys: Bool? = nil,
+        routingMode: String? = nil,
+        lockedDisplayKey: String? = nil,
+        stayAwakeDurationMinutes: Int? = nil,
         launchAtLogin: Bool? = nil,
         stopIndex: Int? = nil,
         stopNits: Double? = nil,
         customNitsValues: [Double]? = nil
     ) {
         self.command = command
+        self.display = display
         self.nits = nits
         self.level = level
         self.direction = direction
         self.animated = animated
         self.showHUD = showHUD
+        self.awakeAction = awakeAction
+        self.awakeMinutes = awakeMinutes
         self.preset = preset
         self.transitionDurationMs = transitionDurationMs
         self.jumpModifier = jumpModifier
@@ -60,6 +77,9 @@ struct BrighterIPCRequest: Codable {
         self.hudEnabled = hudEnabled
         self.holdAcceleration = holdAcceleration
         self.enableCommandFunctionKeys = enableCommandFunctionKeys
+        self.routingMode = routingMode
+        self.lockedDisplayKey = lockedDisplayKey
+        self.stayAwakeDurationMinutes = stayAwakeDurationMinutes
         self.launchAtLogin = launchAtLogin
         self.stopIndex = stopIndex
         self.stopNits = stopNits
@@ -215,6 +235,36 @@ final class BrighterIPCServer {
     }
 
     @MainActor
+    private static func resolveDisplays(selector: String?, controller c: BrighterController) -> [ManagedDisplay] {
+        guard let sel = selector?.lowercased(), !sel.isEmpty else {
+            return c.routedTargetDisplays()
+        }
+        switch sel {
+        case "all":
+            return c.displays
+        case "cursor":
+            if let s = DisplayServicesBridge.shared.screenUnderMouse(),
+               let id = s.displayID,
+               let match = c.displays.first(where: { $0.displayID == id }) {
+                return [match]
+            }
+            return c.displays.prefix(1).map { $0 }
+        case "builtin":
+            return c.displays.filter { $0.isBuiltIn }
+        case "external":
+            return c.displays.filter { !$0.isBuiltIn }
+        default:
+            if let id = UInt32(sel), let match = c.displays.first(where: { $0.displayID == id }) {
+                return [match]
+            }
+            if let match = c.displays.first(where: { $0.persistentKey.lowercased() == sel || $0.name.lowercased().contains(sel) }) {
+                return [match]
+            }
+            return []
+        }
+    }
+
+    @MainActor
     private static func execute(request: BrighterIPCRequest) -> BrighterIPCResponse {
         let c = BrighterController.shared
         let animated = request.animated ?? true
@@ -225,26 +275,54 @@ final class BrighterIPCServer {
             return BrighterIPCResponse(ok: true, message: nil, status: c.statusSnapshot())
 
         case "set":
+            let targets = resolveDisplays(selector: request.display, controller: c)
+            guard !targets.isEmpty else {
+                return BrighterIPCResponse(ok: false, message: "No matching display found for '\(request.display ?? "")'", status: c.statusSnapshot())
+            }
             if let level = request.level {
                 guard level >= 0 && level <= c.maxLevel else {
                     return BrighterIPCResponse(ok: false, message: "Level must be in 0...\(c.maxLevel)", status: c.statusSnapshot())
                 }
-                c.setLevel(level, animated: animated, showHUD: showHUD)
-                return BrighterIPCResponse(ok: true, message: "Set level \(level) (\(Int(round(c.targetNits))) nits)", status: c.statusSnapshot())
+                for (i, d) in targets.enumerated() {
+                    c.setLevel(level, for: d.displayID, animated: animated, showHUD: showHUD && i == 0)
+                }
+                return BrighterIPCResponse(ok: true, message: "Set level \(level) on \(targets.map(\.name).joined(separator: ", "))", status: c.statusSnapshot())
             }
             if let nits = request.nits {
                 guard nits >= 0 && nits <= BrightnessCurve.xdrPeakNits else {
                     return BrighterIPCResponse(ok: false, message: "Nits must be in 0...\(Int(BrightnessCurve.xdrPeakNits))", status: c.statusSnapshot())
                 }
-                c.setTargetNits(nits, animated: animated, showHUD: showHUD)
-                return BrighterIPCResponse(ok: true, message: "Set brightness to \(Int(round(c.targetNits))) nits", status: c.statusSnapshot())
+                for (i, d) in targets.enumerated() {
+                    c.setTargetNits(nits, for: d.displayID, animated: animated, showHUD: showHUD && i == 0)
+                }
+                return BrighterIPCResponse(ok: true, message: "Set \(Int(round(nits))) nits on \(targets.map(\.name).joined(separator: ", "))", status: c.statusSnapshot())
             }
             return BrighterIPCResponse(ok: false, message: "Missing nits or level", status: c.statusSnapshot())
 
         case "step":
+            let targets = resolveDisplays(selector: request.display, controller: c)
+            guard !targets.isEmpty else {
+                return BrighterIPCResponse(ok: false, message: "No matching display found", status: c.statusSnapshot())
+            }
             let dir: BrightnessKeyDirection = (request.direction == "down") ? .down : .up
-            c.step(direction: dir, showHUD: showHUD)
-            return BrighterIPCResponse(ok: true, message: "Stepped \(dir == .up ? "up" : "down") to \(Int(round(c.targetNits))) nits", status: c.statusSnapshot())
+            c.step(direction: dir, targets: targets, showHUD: showHUD)
+            return BrighterIPCResponse(ok: true, message: "Stepped \(dir == .up ? "up" : "down") on \(targets.map(\.name).joined(separator: ", "))", status: c.statusSnapshot())
+
+        case "awake":
+            let action = request.awakeAction?.lowercased() ?? "cycle"
+            switch action {
+            case "cycle":
+                c.cycleStayAwake(showHUD: showHUD)
+            case "dim":
+                c.enterStayAwake(.dimKeepAwake, durationMinutes: request.awakeMinutes, showHUD: showHUD)
+            case "blackout":
+                c.enterStayAwake(.blackoutKeepAwake, durationMinutes: request.awakeMinutes, showHUD: showHUD)
+            case "off", "cancel", "restore":
+                c.exitStayAwakeAndRestore(showHUD: showHUD)
+            default:
+                return BrighterIPCResponse(ok: false, message: "Invalid awake action '\(action)'. Use: cycle, dim, blackout, off", status: c.statusSnapshot())
+            }
+            return BrighterIPCResponse(ok: true, message: "StayAwake -> \(c.stayAwakeState.rawValue)", status: c.statusSnapshot())
 
         case "config.set":
             var prefs = c.preferences
@@ -282,6 +360,18 @@ final class BrighterIPCServer {
             if let cmdF = request.enableCommandFunctionKeys {
                 prefs.enableCommandFunctionKeys = cmdF
             }
+            if let routeStr = request.routingMode {
+                guard let mode = DisplayRoutingMode(rawValue: routeStr) else {
+                    return BrighterIPCResponse(ok: false, message: "Invalid routing '\(routeStr)'. Use: cursor, sync, lock", status: c.statusSnapshot())
+                }
+                prefs.routingMode = mode
+            }
+            if let locked = request.lockedDisplayKey {
+                prefs.lockedDisplayKey = locked
+            }
+            if let mins = request.stayAwakeDurationMinutes {
+                prefs.stayAwakeDurationMinutes = max(0, min(1440, mins))
+            }
             c.preferences = prefs
 
             if let login = request.launchAtLogin {
@@ -294,7 +384,7 @@ final class BrighterIPCServer {
                 return BrighterIPCResponse(ok: false, message: "Missing index or nits", status: c.statusSnapshot())
             }
             guard idx > 0 && idx < c.maxLevel && idx != c.sdrMaxLevel else {
-                return BrighterIPCResponse(ok: false, message: "Stop \(idx) is a locked hardware anchor (0, \(c.sdrMaxLevel)=600 nits, \(c.maxLevel)=1600 nits)", status: c.statusSnapshot())
+                return BrighterIPCResponse(ok: false, message: "Stop \(idx) is a locked hardware anchor", status: c.statusSnapshot())
             }
             c.updateStopNits(index: idx, nits: val)
             return BrighterIPCResponse(ok: true, message: "Updated stop \(idx) to \(Int(c.preferences.curve.nits(forLevel: idx))) nits", status: c.statusSnapshot())
@@ -307,7 +397,7 @@ final class BrighterIPCServer {
 
         case "curve.reset":
             c.resetDefaultCurve()
-            return BrighterIPCResponse(ok: true, message: "Reset to default balanced 14-step curve", status: c.statusSnapshot())
+            return BrighterIPCResponse(ok: true, message: "Reset to defaults", status: c.statusSnapshot())
 
         default:
             return BrighterIPCResponse(ok: false, message: "Unknown command '\(request.command)'", status: nil)

@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Lunar-7-inspired precision graduated ruler brightness dial in Hermès terracotta tones.
-/// Dynamically adapts to any curve step count (10 / 14 / 18 / custom) with a crisp 600-nit SDR anchor.
+/// Lunar-7-inspired precision graduated ruler brightness dial in matte terracotta clay tones.
+/// Adapts automatically to both XDR displays (0 -> 600 SDR -> MAX XDR) and SDR external monitors (0% -> 100%).
 struct PrecisionRulerSlider: View {
     @ObservedObject var controller: BrighterController
+    let display: ManagedDisplay
     var compact: Bool = false
     @Environment(\.colorScheme) private var scheme
 
@@ -13,23 +14,27 @@ struct PrecisionRulerSlider: View {
     private var rulerHeight: CGFloat { compact ? 22 : 30 }
 
     var body: some View {
-        let maxIdx = controller.maxLevel
+        let maxIdx = controller.maxLevel(for: display)
         let sdrIdx = controller.sdrMaxLevel
+        let isXDRCapable = display.supportsXDR
+        let contLevel = controller.continuousLevel(for: display)
+        let targetContLevel = controller.targetContinuousLevel(for: display)
+        let zone = display.zone
 
         VStack(spacing: compact ? 2 : 4) {
             GeometryReader { geo in
                 let pad = thumbDiameter / 2 + 2
                 let usableW = max(1, geo.size.width - pad * 2)
-                let progress = CGFloat(max(0, min(1, controller.continuousLevel / Double(maxIdx))))
-                let sdrRatio = CGFloat(sdrIdx) / CGFloat(maxIdx)
+                let progress = CGFloat(max(0, min(1, contLevel / Double(maxIdx))))
+                let sdrRatio = isXDRCapable ? CGFloat(sdrIdx) / CGFloat(maxIdx) : 1.0
                 let thumbX = pad + usableW * progress
                 let sdrX = pad + usableW * sdrRatio
                 let baselineY = geo.size.height - (compact ? 4 : 5)
 
                 ZStack(alignment: .topLeading) {
-                    if !compact {
+                    if !compact && isXDRCapable {
                         let badgeX = min(geo.size.width - 22, sdrX + usableW * (1.0 - sdrRatio) * 0.52)
-                        xdrBadgeView
+                        xdrBadgeView(isActive: zone.isXDR)
                             .position(x: badgeX, y: 6)
                     }
 
@@ -58,8 +63,8 @@ struct PrecisionRulerSlider: View {
                             let ratio = CGFloat(i) / CGFloat(totalSubTicks)
                             let x = pad + usableW * ratio
                             let isMajor = (i % subPerStep == 0)
-                            let isSDRAnchor = (i == sdrIdx * subPerStep)
-                            let isPastSDR = (i > sdrIdx * subPerStep)
+                            let isSDRAnchor = isXDRCapable && (i == sdrIdx * subPerStep)
+                            let isPastSDR = isXDRCapable && (i > sdrIdx * subPerStep)
 
                             let tickH: CGFloat
                             if isSDRAnchor {
@@ -99,7 +104,7 @@ struct PrecisionRulerSlider: View {
                         .overlay(
                             Circle()
                                 .strokeBorder(
-                                    controller.currentZone == .off
+                                    zone == .off
                                         ? BrighterTheme.inkSecondary(scheme)
                                         : BrighterTheme.accent(scheme),
                                     lineWidth: compact ? 2.2 : 2.5
@@ -117,8 +122,8 @@ struct PrecisionRulerSlider: View {
                             isDragging = true
                             let ratio = max(0.0, min(1.0, (value.location.x - pad) / usableW))
                             let snapped = Int(round(ratio * Double(maxIdx)))
-                            if snapped != controller.nearestLevel || abs(controller.targetContinuousLevel - Double(snapped)) > 0.15 {
-                                controller.setLevel(snapped, animated: true, showHUD: false)
+                            if snapped != controller.nearestLevel(for: display) || abs(targetContLevel - Double(snapped)) > 0.15 {
+                                controller.setLevel(snapped, for: display.displayID, animated: true, showHUD: false)
                             }
                         }
                         .onEnded { _ in
@@ -126,7 +131,7 @@ struct PrecisionRulerSlider: View {
                         }
                 )
             }
-            .frame(height: rulerHeight + (compact ? 0 : 12))
+            .frame(height: rulerHeight + (compact ? 0 : (isXDRCapable ? 12 : 4)))
 
             if !compact {
                 GeometryReader { geo in
@@ -136,24 +141,26 @@ struct PrecisionRulerSlider: View {
 
                     ZStack {
                         HStack {
-                            Text("0 nits")
+                            Text(display.knowsExactNits ? "0 nits" : "0%")
                                 .fixedSize()
-                                .foregroundStyle(controller.currentZone == .off ? BrighterTheme.blackoutRed : BrighterTheme.inkSecondary(scheme).opacity(0.75))
+                                .foregroundStyle(zone == .off ? BrighterTheme.blackoutRed : BrighterTheme.inkSecondary(scheme).opacity(0.75))
                             Spacer()
-                            Text("MAX")
+                            Text(isXDRCapable ? "MAX" : (display.knowsExactNits ? "600 nits" : "100%"))
                                 .fixedSize()
-                                .foregroundStyle(controller.currentZone == .xdrMax ? BrighterTheme.accent(scheme) : BrighterTheme.inkSecondary(scheme).opacity(0.75))
+                                .foregroundStyle((zone == .xdrMax || (!isXDRCapable && zone == .sdrMax)) ? BrighterTheme.accent(scheme) : BrighterTheme.inkSecondary(scheme).opacity(0.75))
                         }
                         .padding(.horizontal, 2)
 
-                        Text("600 nits")
-                            .fixedSize()
-                            .foregroundStyle(
-                                controller.currentZone == .sdrMax
-                                    ? BrighterTheme.accent(scheme)
-                                    : BrighterTheme.inkSecondary(scheme).opacity(0.85)
-                            )
-                            .position(x: sdrX, y: geo.size.height / 2)
+                        if isXDRCapable {
+                            Text("600 nits")
+                                .fixedSize()
+                                .foregroundStyle(
+                                    zone == .sdrMax
+                                        ? BrighterTheme.accent(scheme)
+                                        : BrighterTheme.inkSecondary(scheme).opacity(0.85)
+                                )
+                                .position(x: sdrX, y: geo.size.height / 2)
+                        }
                     }
                 }
                 .font(.system(size: 8.5, weight: .medium, design: .monospaced))
@@ -162,24 +169,23 @@ struct PrecisionRulerSlider: View {
         }
     }
 
-    private var xdrBadgeView: some View {
-        let isXDR = controller.currentZone.isXDR
-        return HStack(spacing: 2.5) {
-            Image(systemName: isXDR ? "sun.max.fill" : "lock.fill")
+    private func xdrBadgeView(isActive: Bool) -> some View {
+        HStack(spacing: 2.5) {
+            Image(systemName: isActive ? "sun.max.fill" : "lock.fill")
                 .font(.system(size: 7, weight: .bold))
             Text("XDR")
                 .font(.system(size: 7.5, weight: .bold, design: .monospaced))
         }
-        .foregroundStyle(isXDR ? BrighterTheme.accentDeep(scheme) : BrighterTheme.inkSecondary(scheme).opacity(0.85))
+        .foregroundStyle(isActive ? BrighterTheme.accentDeep(scheme) : BrighterTheme.inkSecondary(scheme).opacity(0.85))
         .padding(.horizontal, 5)
         .padding(.vertical, 1.5)
         .background(
             Capsule()
-                .fill(isXDR ? BrighterTheme.accentWash(scheme) : BrighterTheme.pillSurface(scheme).opacity(0.85))
+                .fill(isActive ? BrighterTheme.accentWash(scheme) : BrighterTheme.pillSurface(scheme).opacity(0.85))
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            isXDR ? BrighterTheme.accent(scheme).opacity(0.35) : BrighterTheme.hairline(scheme),
+                            isActive ? BrighterTheme.accent(scheme).opacity(0.35) : BrighterTheme.hairline(scheme),
                             lineWidth: 0.6
                         )
                 )
