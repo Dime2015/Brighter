@@ -192,6 +192,17 @@ struct CustomHotkeyBinding: Codable, Equatable, Sendable {
         case 25: return "9"
         case 27: return "-"
         case 24: return "="
+        case 50: return "`"
+        case 33: return "["
+        case 30: return "]"
+        case 42: return "\\"
+        case 41: return ";"
+        case 39: return "'"
+        case 43: return ","
+        case 47: return "."
+        case 44: return "/"
+        case 48: return "Tab"
+        case 51: return "⌫"
         default: return "Key(\(keyCode))"
         }
     }

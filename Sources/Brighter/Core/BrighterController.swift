@@ -125,12 +125,14 @@ final class BrighterController: ObservableObject {
     private let keyInterceptor = BrightnessKeyInterceptor()
 
     private var animationTasks: [CGDirectDisplayID: Task<Void, Never>] = [:]
+    private var holdArmTask: Task<Void, Never>?
     private var holdGlideTask: Task<Void, Never>?
     private var permissionPollTask: Task<Void, Never>?
     private var appMonitorTask: Task<Void, Never>?
 
     private var activeHoldDirection: BrightnessKeyDirection?
     private var activeHoldTargets: [CGDirectDisplayID] = []
+    private var activeHoldUsesRepeatHeartbeat: Bool = true
     private var lastHoldHeartbeat: CFAbsoluteTime = 0
     private var lastRepeatStepDate: Date = .distantPast
     private var savedNitsBeforeSleep: [String: Double] = [:]
@@ -431,8 +433,13 @@ final class BrighterController: ObservableObject {
     // MARK: - Key Interceptor Setup
 
     private func setupKeyInterceptor() {
-        keyInterceptor.onBrightnessKeyDown = { [weak self] direction, isJumpShortcut, isRepeat in
-            self?.handleBrightnessKeyDown(direction: direction, isJumpShortcut: isJumpShortcut, isRepeat: isRepeat)
+        keyInterceptor.onBrightnessKeyDown = { [weak self] direction, isJumpShortcut, isRepeat, expectsRepeatStream in
+            self?.handleBrightnessKeyDown(
+                direction: direction,
+                isJumpShortcut: isJumpShortcut,
+                isRepeat: isRepeat,
+                expectsRepeatStream: expectsRepeatStream
+            )
         }
         keyInterceptor.onBrightnessKeyUp = { [weak self] direction in
             self?.handleBrightnessKeyUp(direction: direction)
@@ -543,10 +550,14 @@ final class BrighterController: ObservableObject {
         stayAwakeManager.deactivate()
     }
 
-    // MARK: - Keyboard Control (Multi-Display Routed + Auto-Cancel + Accelerated Hold)
+    // MARK: - Keyboard & Mouse Button Control (Multi-Display Routed + Auto-Cancel + Continuous Hold)
 
-    func handleBrightnessKeyDown(direction: BrightnessKeyDirection, isJumpShortcut: Bool, isRepeat: Bool) {
-        // User-confirmed behavior: pressing F1 / F2 automatically cancels Stay-Awake mode immediately!
+    func handleBrightnessKeyDown(
+        direction: BrightnessKeyDirection,
+        isJumpShortcut: Bool,
+        isRepeat: Bool,
+        expectsRepeatStream: Bool = true
+    ) {
         if stayAwakeState.isActive {
             cancelStayAwakeWithoutRestoring()
         }
@@ -563,10 +574,12 @@ final class BrighterController: ObservableObject {
         }
 
         if isRepeat {
+            holdArmTask?.cancel()
+            holdArmTask = nil
             if preferences.holdAcceleration {
                 lastHoldHeartbeat = CFAbsoluteTimeGetCurrent()
                 if activeHoldDirection != direction || holdGlideTask == nil {
-                    startHoldGlide(direction: direction, targets: targets)
+                    startHoldGlide(direction: direction, targets: targets, usesRepeatHeartbeat: true)
                 }
                 return
             } else {
@@ -577,13 +590,71 @@ final class BrighterController: ObservableObject {
             }
         }
 
+        // Fresh keyDown (single tap OR start of a mouse/keyboard hold):
+        // 1) Immediately execute a crisp normal single step (zero lag).
+        // 2) Arm a 300ms hold detector so holding a mouse button bound to `⌘F1`/`⌘F2` (which does NOT emit
+        //    macOS autorepeat events!) smoothly enters continuous glide/stepping until `keyUp` / `⌘` release!
         stopHoldGlide(settle: false)
         step(direction: direction, targets: targets, showHUD: true)
+
+        activeHoldDirection = direction
+        holdArmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, self.activeHoldDirection == direction else { return }
+            self.holdArmTask = nil
+            let liveTargets = self.routedTargetDisplays()
+            guard !liveTargets.isEmpty else { return }
+            if self.preferences.holdAcceleration {
+                self.startHoldGlide(direction: direction, targets: liveTargets, usesRepeatHeartbeat: expectsRepeatStream)
+            } else {
+                self.startConstantHoldStepping(direction: direction, targets: liveTargets, usesRepeatHeartbeat: expectsRepeatStream)
+            }
+        }
     }
 
     func handleBrightnessKeyUp(direction: BrightnessKeyDirection) {
         guard activeHoldDirection == direction else { return }
         stopHoldGlide(settle: true)
+    }
+
+    /// Constant-speed continuous stepping fallback when the user disables acceleration but holds down a mouse button.
+    private func startConstantHoldStepping(
+        direction: BrightnessKeyDirection,
+        targets: [ManagedDisplay],
+        usesRepeatHeartbeat: Bool
+    ) {
+        holdGlideTask?.cancel()
+        activeHoldDirection = direction
+        activeHoldTargets = targets.map(\.displayID)
+        activeHoldUsesRepeatHeartbeat = usesRepeatHeartbeat
+        lastHoldHeartbeat = CFAbsoluteTimeGetCurrent()
+
+        holdGlideTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let holdStart = CFAbsoluteTimeGetCurrent()
+            while !Task.isCancelled && self.activeHoldDirection == direction {
+                let now = CFAbsoluteTimeGetCurrent()
+                if self.activeHoldUsesRepeatHeartbeat && (now - self.lastHoldHeartbeat > 0.42) {
+                    self.stopHoldGlide(settle: false)
+                    return
+                }
+                if now - holdStart > 5.0 {
+                    self.stopHoldGlide(settle: false)
+                    return
+                }
+                let liveTargets = self.displays.filter { self.activeHoldTargets.contains($0.displayID) }
+                guard !liveTargets.isEmpty else { return }
+                self.step(direction: direction, targets: liveTargets, showHUD: true)
+                let allAtEdge = liveTargets.allSatisfy { d in
+                    direction == .down ? d.targetNits <= 0.5 : d.targetNits >= d.maxNits - 1.0
+                }
+                if allAtEdge {
+                    self.stopHoldGlide(settle: false)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(95))
+            }
+        }
     }
 
     func step(direction: BrightnessKeyDirection, targets: [ManagedDisplay]? = nil, showHUD: Bool = true) {
@@ -666,8 +737,12 @@ final class BrighterController: ObservableObject {
         }
     }
 
-    /// Continuous 60Hz perceptual velocity-accelerated glide when holding F1 or F2 across target display(s).
-    private func startHoldGlide(direction: BrightnessKeyDirection, targets: [ManagedDisplay]) {
+    /// Continuous 60Hz perceptual velocity-accelerated glide when holding F1/F2 or a mouse `⌘F1`/`⌘F2` button.
+    private func startHoldGlide(
+        direction: BrightnessKeyDirection,
+        targets: [ManagedDisplay],
+        usesRepeatHeartbeat: Bool
+    ) {
         for d in targets {
             animationTasks[d.displayID]?.cancel()
             animationTasks.removeValue(forKey: d.displayID)
@@ -676,6 +751,7 @@ final class BrighterController: ObservableObject {
 
         activeHoldDirection = direction
         activeHoldTargets = targets.map(\.displayID)
+        activeHoldUsesRepeatHeartbeat = usesRepeatHeartbeat
         lastHoldHeartbeat = CFAbsoluteTimeGetCurrent()
 
         let hudTarget = preferredHUDScreen(for: targets)
@@ -705,7 +781,12 @@ final class BrighterController: ObservableObject {
 
             while !Task.isCancelled && self.activeHoldDirection == direction {
                 let now = CFAbsoluteTimeGetCurrent()
-                if now - self.lastHoldHeartbeat > 0.42 {
+                if self.activeHoldUsesRepeatHeartbeat && (now - self.lastHoldHeartbeat > 0.42) {
+                    self.stopHoldGlide(settle: true)
+                    return
+                }
+                // Absolute safety ceiling for non-repeat mouse holds in case keyUp is ever lost
+                if !self.activeHoldUsesRepeatHeartbeat && (now - holdStart > 4.0) {
                     self.stopHoldGlide(settle: true)
                     return
                 }
@@ -773,6 +854,8 @@ final class BrighterController: ObservableObject {
     }
 
     private func stopHoldGlide(settle: Bool) {
+        holdArmTask?.cancel()
+        holdArmTask = nil
         let wasGliding = (holdGlideTask != nil)
         let targetIDs = activeHoldTargets
         holdGlideTask?.cancel()
@@ -1174,6 +1257,7 @@ final class BrighterController: ObservableObject {
     func shutdownAndRestore() {
         for task in animationTasks.values { task.cancel() }
         animationTasks.removeAll()
+        holdArmTask?.cancel()
         holdGlideTask?.cancel()
         permissionPollTask?.cancel()
         appMonitorTask?.cancel()

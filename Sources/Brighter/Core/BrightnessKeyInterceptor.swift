@@ -10,7 +10,7 @@ enum BrightnessKeyDirection: Sendable {
 
 /// Intercepts:
 /// 1. Hardware media brightness keys (`F1` / `F2`, `NX_KEYTYPE_BRIGHTNESS_DOWN / UP`)
-/// 2. `⌘ Command + F1 / F2` (both standard F-keys & media keys, for mouse bindings)
+/// 2. `⌘ Command + F1 / F2` (both standard F-keys & media keys, including hardware/software mouse button holds)
 /// 3. Customizable 3-state Stay-Awake & Blackout shortcut (default `⌥⇧ F1`, works in BOTH media-key and F-key modes)
 @MainActor
 final class BrightnessKeyInterceptor {
@@ -22,7 +22,7 @@ final class BrightnessKeyInterceptor {
     private static let virtualKeyF1: Int64 = 122
     private static let virtualKeyF2: Int64 = 120
 
-    var onBrightnessKeyDown: ((_ direction: BrightnessKeyDirection, _ isJumpShortcut: Bool, _ isRepeat: Bool) -> Void)?
+    var onBrightnessKeyDown: ((_ direction: BrightnessKeyDirection, _ isJumpShortcut: Bool, _ isRepeat: Bool, _ expectsRepeatStream: Bool) -> Void)?
     var onBrightnessKeyUp: ((_ direction: BrightnessKeyDirection) -> Void)?
     var onStayAwakeHotkey: (() -> Void)?
 
@@ -30,8 +30,12 @@ final class BrightnessKeyInterceptor {
     nonisolated(unsafe) var jumpModifier: JumpShortcutModifier = .shift
     nonisolated(unsafe) var enableCommandFunctionKeys: Bool = true
     nonisolated(unsafe) var stayAwakeHotkey: CustomHotkeyBinding = .defaultStayAwake
-    /// Set true while the user is recording a new shortcut in Settings so keys aren't swallowed.
     nonisolated(unsafe) var isRecordingShortcut: Bool = false
+
+    /// Tracks an actively held standard key (`⌘F1`/`⌘F2`) so its `keyUp` or `⌘` release is NEVER missed
+    /// even when mouse firmware releases `⌘` slightly before `F1/F2`.
+    nonisolated(unsafe) private var activeHeldKeyCode: Int64?
+    nonisolated(unsafe) private var activeHeldDirection: BrightnessKeyDirection?
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -71,6 +75,7 @@ final class BrightnessKeyInterceptor {
         let mask = CGEventMask(1 << Self.nxSystemDefinedType)
             | CGEventMask(1 << CGEventType.keyDown.rawValue)
             | CGEventMask(1 << CGEventType.keyUp.rawValue)
+            | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
 
         let callback: CGEventTapCallBack = { _, type, event, refcon in
@@ -86,7 +91,6 @@ final class BrightnessKeyInterceptor {
                 return Unmanaged.passUnretained(event)
             }
 
-            // While recording a custom shortcut in Settings, let events pass straight to the recorder.
             if interceptor.isRecordingShortcut {
                 return Unmanaged.passUnretained(event)
             }
@@ -98,11 +102,37 @@ final class BrightnessKeyInterceptor {
             let hasCommand = flags.contains(.maskCommand)
             let awakeHotkey = interceptor.stayAwakeHotkey
 
-            // Path 1: Standard keyboard keyDown / keyUp events
+            // Path 0: Modifier release watch — if a held `⌘F1`/`⌘F2` mouse button drops `⌘` first, stop hold cleanly!
+            if type == .flagsChanged {
+                if interceptor.activeHeldKeyCode != nil && !hasCommand,
+                   let dir = interceptor.activeHeldDirection {
+                    interceptor.activeHeldKeyCode = nil
+                    interceptor.activeHeldDirection = nil
+                    DispatchQueue.main.async {
+                        interceptor.onBrightnessKeyUp?(dir)
+                    }
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            // Path 1: Standard keyboard / mouse keyDown & keyUp events
             if type == .keyDown || type == .keyUp {
                 let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
-                // 1a. Customizable Stay-Awake 3-state shortcut (standard keys, including F1=122 / F2=120 / B=11 / etc.)
+                // 1a. Always honor keyUp for a previously intercepted `⌘F1`/`⌘F2` even if `⌘` was already released!
+                if type == .keyUp,
+                   let heldCode = interceptor.activeHeldKeyCode,
+                   keyCode == heldCode,
+                   let dir = interceptor.activeHeldDirection {
+                    interceptor.activeHeldKeyCode = nil
+                    interceptor.activeHeldDirection = nil
+                    DispatchQueue.main.async {
+                        interceptor.onBrightnessKeyUp?(dir)
+                    }
+                    return nil
+                }
+
+                // 1b. Customizable Stay-Awake 3-state shortcut
                 if awakeHotkey.hasAnyModifier && Int(keyCode) == awakeHotkey.keyCode && awakeHotkey.matches(flags: flags) {
                     if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                         DispatchQueue.main.async {
@@ -112,7 +142,7 @@ final class BrightnessKeyInterceptor {
                     return nil
                 }
 
-                // 1b. Mouse/keyboard `⌘ + F1` (122) / `⌘ + F2` (120)
+                // 1c. Mouse/keyboard `⌘ + F1` (122) / `⌘ + F2` (120)
                 guard interceptor.enableCommandFunctionKeys,
                       hasCommand && !hasControl && !hasOption else {
                     return Unmanaged.passUnretained(event)
@@ -131,10 +161,18 @@ final class BrightnessKeyInterceptor {
                 let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
                 if type == .keyDown {
+                    if !isJumpCombo {
+                        interceptor.activeHeldKeyCode = keyCode
+                        interceptor.activeHeldDirection = direction
+                    }
                     DispatchQueue.main.async {
-                        interceptor.onBrightnessKeyDown?(direction, isJumpCombo, isRepeat)
+                        // Synthetic/⌘-modified mouse holds do NOT generate macOS autorepeat events,
+                        // so `expectsRepeatStream: false` arms our 320ms continuous hold-glide timer!
+                        interceptor.onBrightnessKeyDown?(direction, isJumpCombo, isRepeat, false)
                     }
                 } else {
+                    interceptor.activeHeldKeyCode = nil
+                    interceptor.activeHeldDirection = nil
                     DispatchQueue.main.async {
                         interceptor.onBrightnessKeyUp?(direction)
                     }
@@ -172,7 +210,7 @@ final class BrightnessKeyInterceptor {
                 return Unmanaged.passUnretained(event)
             }
 
-            // 2a. Check if the user bound Stay-Awake to F1 or F2 (e.g. default `⌥⇧ F1`) in media-key mode!
+            // 2a. Stay-Awake shortcut bound to media F1/F2 (e.g. default `⌥⇧ F1`)
             if awakeHotkey.hasAnyModifier && mappedVirtualKey == awakeHotkey.keyCode && awakeHotkey.matches(flags: flags) {
                 if keyState == 0x0A && !isRepeat {
                     DispatchQueue.main.async {
@@ -182,7 +220,22 @@ final class BrightnessKeyInterceptor {
                 return nil
             }
 
-            // 2b. Normal / Jump / Command+F1/F2 brightness control
+            // Always deliver media keyUp cleanly regardless of modifier state if releasing a hold
+            if keyState == 0x0B {
+                let isCommandCombo = interceptor.enableCommandFunctionKeys && hasCommand && !hasControl && !hasOption
+                let isPlainPress = !hasCommand && !hasShift && !hasControl && !hasOption
+                if isPlainPress || isCommandCombo || hasShift || hasControl || hasOption {
+                    DispatchQueue.main.async {
+                        interceptor.onBrightnessKeyUp?(direction)
+                    }
+                    if isPlainPress || isCommandCombo {
+                        return nil
+                    }
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            // 2b. Normal / Jump / Command+F1/F2 media brightness keyDown
             let isCommandCombo = interceptor.enableCommandFunctionKeys && hasCommand && !hasControl && !hasOption
             let configuredMod = interceptor.jumpModifier
             let isPlainPress = !hasCommand && !hasShift && !hasControl && !hasOption
@@ -208,12 +261,10 @@ final class BrightnessKeyInterceptor {
             }
 
             if keyState == 0x0A {
+                // Plain MacBook F1/F2 sends hardware repeat events; ⌘+media from mouse may not.
+                let expectsRepeats = isPlainPress && !isCommandCombo
                 DispatchQueue.main.async {
-                    interceptor.onBrightnessKeyDown?(direction, isJumpCombo, isRepeat)
-                }
-            } else if keyState == 0x0B {
-                DispatchQueue.main.async {
-                    interceptor.onBrightnessKeyUp?(direction)
+                    interceptor.onBrightnessKeyDown?(direction, isJumpCombo, isRepeat, expectsRepeats)
                 }
             }
             return nil
@@ -257,6 +308,8 @@ final class BrightnessKeyInterceptor {
     }
 
     func stop() {
+        activeHeldKeyCode = nil
+        activeHeldDirection = nil
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
